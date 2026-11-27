@@ -1,0 +1,22 @@
+# Build artifacts
+*.exe
+*.obj
+*.lib
+*.pdb
+*.ilk
+obj/
+vendor/obj/
+vendor/lib/
+
+# Runtime CUDA DLLs (exceed GitHub 100 MB limit; place CUDA 12 DLLs in cuda_rt/ locally)
+cuda_rt/
+
+# Generated benchmark corpus & scratch archives
+bench/corpus/
+bench/out*/
+*.krm
+*.cram
+*.zip
+*.rar
+*.arj
+*.tmp
