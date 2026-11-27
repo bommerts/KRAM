@@ -380,6 +380,82 @@ bool kram_unpack(const char *archive_path, const char *output_dir_or_null,
 bool kram_info(const char *archive_path);
 int  kram_run_bench(const char *corpus_dir, const char *modes_csv, const char *neural_model, int use_fp8, int chunk_len);
 
+/* ============================================================================
+ * Pure C Multi-Archive Support (.krm, .zip, .rar, .arj)
+ * ============================================================================ */
+typedef enum {
+    ARC_FMT_AUTO = 0,
+    ARC_FMT_KRM  = 1,
+    ARC_FMT_ZIP  = 2,
+    ARC_FMT_RAR  = 3,
+    ARC_FMT_ARJ  = 4
+} kram_arc_fmt_t;
+
+const char *arc_fmt_name(kram_arc_fmt_t fmt);
+kram_arc_fmt_t arc_fmt_parse(const char *name);
+kram_arc_fmt_t arc_fmt_from_ext(const char *path);
+kram_arc_fmt_t arc_fmt_from_file(const char *path);
+
+/* Shared recursive input file list & helpers */
+typedef struct {
+    char *rel_path;   /* forward-slash relative path */
+    char *full_path;  /* native filesystem path */
+    uint64_t size;
+    uint32_t mtime_unix;
+    uint32_t dos_time;
+} kram_in_file_t;
+
+typedef struct {
+    kram_in_file_t *items;
+    size_t count;
+    size_t cap;
+} kram_in_list_t;
+
+bool kram_collect_inputs(const char *input_path, kram_in_list_t *out);
+void kram_in_list_free(kram_in_list_t *list);
+bool kram_safe_out_path(const char *out_dir, const char *entry_name, char *dst, size_t dst_cap);
+uint32_t kram_crc32(const uint8_t *data, size_t len);
+uint32_t kram_crc32_update(uint32_t crc, const uint8_t *data, size_t len);
+
+/* Shared length-limited canonical MSB-first Huffman helpers (ARJ & RAR5) */
+void kram_huff_build_lengths(const uint32_t *freqs, size_t n, int max_bits, uint8_t *lens_out, bool force_two_syms);
+void kram_huff_build_codes(const uint8_t *lens, size_t n, int max_bits, uint32_t *codes_out);
+
+typedef struct {
+    uint16_t fast[4096];     /* (sym << 5) | len, 0 if >12 bits or unused */
+    int32_t  first_code[18]; /* first canonical code of length b */
+    int32_t  max_code[18];   /* exclusive upper bound of canonical codes of length b */
+    uint16_t sym_off[18];    /* starting index in syms[] for length b */
+    uint16_t syms[512];      /* symbols ordered by (len, sym) */
+    int      max_len;
+    uint16_t single_sym;
+    bool     is_single;
+} kram_huff_dec_t;
+
+bool kram_huff_dec_init(kram_huff_dec_t *d, const uint8_t *lens, size_t n, int max_bits);
+
+/* Unified Multi-Format Archive Operations */
+bool kram_arc_pack(const char *input_path, const char *output_path, kram_arc_fmt_t fmt,
+                   kram_mode_t mode, const kram_neural_opts_t *nopts, kram_pack_stats_t *stats, bool quiet);
+bool kram_arc_unpack(const char *archive_path, const char *output_dir_or_null,
+                     kram_unpack_stats_t *stats, bool quiet);
+bool kram_arc_info(const char *archive_path);
+bool kram_arc_convert(const char *in_archive, const char *out_archive, kram_arc_fmt_t out_fmt,
+                      kram_mode_t mode, const kram_neural_opts_t *nopts);
+
+/* Format-specific implementations (csrc/formats/) */
+bool zip_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode, kram_pack_stats_t *stats, bool quiet);
+bool zip_arc_unpack(const char *archive_path, const char *output_dir_or_null, kram_unpack_stats_t *stats, bool quiet);
+bool zip_arc_info(const char *archive_path);
+
+bool rar_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode, kram_pack_stats_t *stats, bool quiet);
+bool rar_arc_unpack(const char *archive_path, const char *output_dir_or_null, kram_unpack_stats_t *stats, bool quiet);
+bool rar_arc_info(const char *archive_path);
+
+bool arj_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode, kram_pack_stats_t *stats, bool quiet);
+bool arj_arc_unpack(const char *archive_path, const char *output_dir_or_null, kram_unpack_stats_t *stats, bool quiet);
+bool arj_arc_info(const char *archive_path);
+
 #ifdef __cplusplus
 }
 #endif

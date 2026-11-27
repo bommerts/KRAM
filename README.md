@@ -1,25 +1,39 @@
-# KRAM v6 (`.krm`) — 100% Pure C Lossless Archiver + Direct CUDA Neural Engine
+# KRAM v6 (`.krm`) — 100% Pure C Multi-Format Archiver + Direct CUDA Neural Engine
 
-**KRAM** is a 100% bit-for-bit lossless compression format & CLI written entirely in **pure C17** (zero Rust, zero Python, zero PyTorch, zero CUDA SDK headers).
+**KRAM** is a 100% bit-for-bit lossless compression format (`.krm`) and multi-format archiver written entirely in **pure C17** (zero Rust, zero Python, zero PyTorch, zero external CLI wrappers).
+
+## Supported Archive Formats (100% Pure C)
+
+| Format | Extension | Pack (Write) | Unpack / Verify / Info | Details |
+|---|---|---|---|---|
+| **KRAM** | `.krm` | Yes | Yes | Semantic transforms + FastCDC/BLAKE3 dedup + Zstd/LZMA2/rANS/CUDA LLM |
+| **ZIP** | `.zip` | Yes | Yes | Parallel Deflate (L1/L6/L9) + Store, ZIP64, Data Descriptors, CRC32 |
+| **RAR** | `.rar` | Yes (RAR5) | Yes (RAR5 & RAR4) | RAR5 LZSS+Huffman (LRU `old_dist[4]`, solid, Delta/E8/E8E9/ARM filters) + RAR4 (`v29`) |
+| **ARJ** | `.arj` | Yes | Yes | Method 0 (Store), Methods 1–3 (26 KB LZSS + Block Huffman), Method 4 (Fastest LZSS) |
 
 ## Architecture
 
 - **Core (`csrc/`)**:
   - `util.c`, `format.c`, `dedup.c` (Gear-hash FastCDC + BLAKE3 deduplication), `detector.c`, `backend.c` (`zstd`, `liblzma`, 4-way interleaved Order-0/Order-1 rANS, GPU neural dispatch), `archive.c`, `bench.c`, `main.c`
-  - **#3 Bit-Level rANS (`csrc/rans.c`)**: 4-way interleaved 32-bit rANS (Order-0 & 256-context Order-1) + bit-level magnitude-bucket + raw extra-bits signed `i64` columnar coder (`rans_encode_i64_col`)
+  - **Bit-Level rANS (`csrc/rans.c`)**: 4-way interleaved 32-bit rANS (Order-0 & 256-context Order-1) + bit-level magnitude-bucket signed `i64` columnar coder
+- **Multi-Format Archive Engines (`csrc/formats/`)**:
+  - `fmt_common.c`: Auto-detection (magic bytes + extension), shared length-limited canonical Huffman builder, safe extraction path sanitization, unified `pack`/`unpack`/`verify`/`info`/`convert` dispatcher
+  - `fmt_zip.c`: Parallel pure C ZIP/ZIP64 reader & writer (vendored `zlib` raw Deflate + Store)
+  - `fmt_rar.c`: Pure C RAR5 compressor & RAR5/RAR4 decompressor (headers, vint, CRC32/CRC16, LZSS+Huffman, filters)
+  - `fmt_arj.c`: Pure C ARJ compressor & decompressor (Methods 0, 1–3, 4, header & data CRC32)
 - **Reversible Domain Transforms (`csrc/transforms/`)**:
-  - `tx_deflate.c`: Official `zlib` exact-recipe unwrapper (0-byte correction on standard Deflate) for `.zip`/`.docx`/`.xlsx`/`.gz`/`.pdf` with recursive inner transforms
-  - `tx_jpeg.c`: Pure C self-verifying Baseline Sequential (`SOF0`) JPEG DCT-domain rANS re-coder
+  - `tx_deflate.c`: Exact-recipe Deflate unwrapper for `.zip`/`.docx`/`.xlsx`/`.gz`/`.pdf` with recursive inner transforms
+  - `tx_jpeg.c`: Self-verifying Baseline Sequential (`SOF0`) JPEG DCT-domain rANS re-coder
   - `tx_png_bmp.c`: PNG/BMP Sub-Green + MED (LOCO-I) channel planes
-  - `tx_wav_float.c`: WAV Mid-Side + Levinson-Durbin Order-10 LPC + FLAC-style Partitioned Golomb-Rice; Float32/64 6-mode adaptive predictor + byte-plane transpose
-  - `tx_tabular.c`: Unified NDJSON/CSV/ServerLog columnar shredder with key-grouped delta, cross-column diff (`ask - bid`), ISO-UTC delta, 4-plane IPv4, hex-to-binary, and bit-level rANS
+  - `tx_wav_float.c`: WAV Mid-Side + Levinson-Durbin Order-10 LPC + Golomb-Rice; Float32/64 adaptive predictor + byte-plane transpose
+  - `tx_tabular.c`: Unified NDJSON/CSV/ServerLog columnar shredder with key-grouped delta, cross-column diff, ISO-UTC delta, IPv4 planes, and bit-level rANS
   - `tx_xml.c`: XML/HTML/SVG tag-template + attribute-slot + context-grouped text splitter
-  - `tx_pe_x64.c` (**#2 Upgrade**): Windows PE32/PE64 section splitter (`.text` vs `.rdata`/`.data`) + bijective bitmask-flagged x86-64 normalizer for `E8`/`E9` CALL/JMP, `0F 80..8F` Jcc, `FF 15/25` IAT, and `REX+OP+ModRM` `[RIP+disp32]`
+  - `tx_pe_x64.c`: Windows PE32/PE64 section splitter + bijective bitmask-flagged x86-64 branch/IAT/RIP-relative normalizer
   - `tx_delta.c`: Depth-1 line-level cross-file delta coding
-- **Pure C Direct CUDA Neural Engine (`csrc/neural/`)** (**#1 Upgrade**):
-  - `bpe.c`: Pure C HuggingFace `tokenizer.json` byte-level BPE encoder/decoder (100% lossless round-trip)
+- **Direct CUDA Neural Engine (`csrc/neural/`)**:
+  - `bpe.c`: Pure C HuggingFace `tokenizer.json` byte-level BPE encoder/decoder
   - `safetensors.c`: Zero-copy Win32 mmap loader for single & sharded `.safetensors` (`Qwen2.5-0.5B`, `1.5B`, `3B`)
-  - `cuda_neural.c`: Dynamically loads `nvcuda.dll`, `nvrtc64_120_0.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`; NVRTC-compiled CUDA kernels (fused QKV/Gate-Up, Tiled Warp-Shared Flash-GQA, deterministic Top-512 CDF, zero-sync on-GPU 64-bit rANS decode), FP8 E4M3 & BF16 Tensor Core `cublasLt` GEMMs, CUDA Graph capture/replay, and zero-overhead 32-token cross-window KV warm-start
+  - `cuda_neural.c`: Dynamically loads `nvcuda.dll`, `nvrtc64_120_0.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`; NVRTC CUDA kernels (Tiled Warp-Shared Flash-GQA, deterministic Top-512 CDF, zero-sync on-GPU 64-bit rANS decode), FP8 E4M3 & BF16 Tensor Core `cublasLt`, CUDA Graphs, and 32-token cross-window KV warm-start
 
 ## Build (MSVC x64)
 
@@ -28,17 +42,20 @@ vendor\build_vendor.bat
 build.bat
 ```
 
+*(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
+
 ## CLI Usage
 
 ```bat
-kram pack <input> <output.krm> [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]
-kram unpack <archive.krm> <output_dir>
-kram verify <archive.krm>
-kram info <archive.krm>
+kram pack <input> <output.krm|.zip|.rar|.arj> [--format krm|zip|rar|arj] [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]
+kram unpack <archive> <output_dir>
+kram verify <archive>
+kram info <archive>
+kram convert <in_archive> <out_archive> [--format krm|zip|rar|arj] [--mode fast|balanced|max|neural]
 kram bench [corpus_dir] [--modes fast,balanced,max,neural] [--model ...] [--fp8|--bf16] [--ctx 512|1024]
 ```
 
-## Verified Results (556 Files / 54.15 MB Corpus — 100% BLAKE3 Bit-Exact)
+## Verified KRAM (`.krm`) Results (556 Files / 54.15 MB Corpus — 100% BLAKE3 Bit-Exact)
 
 | Workload | Raw | LZMA2-9 | Pure C KRAM v6 Best | vs LZMA2-9 | Mode |
 |---|---:|---:|---:|---:|---|

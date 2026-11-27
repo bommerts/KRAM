@@ -1,16 +1,18 @@
 #include "kram.h"
 
 /* ============================================================================
- * KRAM Pure C Command-Line Interface
+ * KRAM Pure C Command-Line Interface (.krm, .zip, .rar, .arj)
  * ============================================================================ */
 
 static void print_usage(void) {
-    printf("KRAM v6 (100%% Pure C Lossless Archiver + Direct CUDA Neural Engine)\n\n"
+    printf("KRAM v6 (100%% Pure C Lossless Archiver + Direct CUDA Neural Engine)\n"
+           "Formats: .krm (KRAM), .zip (ZIP/ZIP64), .rar (RAR5/RAR4), .arj (ARJ)\n\n"
            "Usage:\n"
-           "  kram pack <input> <output.krm> [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]\n"
-           "  kram unpack <archive.krm> <output_dir>\n"
-           "  kram verify <archive.krm>\n"
-           "  kram info <archive.krm>\n"
+           "  kram pack <input> <output.krm|.zip|.rar|.arj> [--format krm|zip|rar|arj] [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]\n"
+           "  kram unpack <archive> <output_dir>\n"
+           "  kram verify <archive>\n"
+           "  kram info <archive>   (alias: list)\n"
+           "  kram convert <in_archive> <out_archive> [--format krm|zip|rar|arj] [--mode ...]\n"
            "  kram bench [corpus_dir] [--modes fast,balanced,max,neural] [--model ...] [--fp8|--bf16] [--ctx 512|1024]\n");
 }
 
@@ -27,6 +29,7 @@ int main(int argc, char **argv) {
 
     const char *cmd = argv[1];
     kram_mode_t mode = MODE_BALANCED;
+    kram_arc_fmt_t fmt = ARC_FMT_AUTO;
     kram_neural_opts_t nopts;
     nopts.model_spec = "Qwen/Qwen2.5-0.5B";
     nopts.chunk_len  = 512;
@@ -41,6 +44,8 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             mode = parse_mode(argv[++i]);
+        } else if ((strcmp(argv[i], "--format") == 0 || strcmp(argv[i], "-f") == 0) && i + 1 < argc) {
+            fmt = arc_fmt_parse(argv[++i]);
         } else if (strcmp(argv[i], "--modes") == 0 && i + 1 < argc) {
             modes_csv = argv[++i];
         } else if (strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
@@ -61,16 +66,19 @@ int main(int argc, char **argv) {
     int rc = 0;
     if (strcmp(cmd, "pack") == 0) {
         if (npos < 2) { print_usage(); return 1; }
-        rc = kram_pack(pos[0], pos[1], mode, &nopts, NULL, false) ? 0 : 1;
-    } else if (strcmp(cmd, "unpack") == 0) {
+        rc = kram_arc_pack(pos[0], pos[1], fmt, mode, &nopts, NULL, false) ? 0 : 1;
+    } else if (strcmp(cmd, "unpack") == 0 || strcmp(cmd, "extract") == 0) {
         if (npos < 2) { print_usage(); return 1; }
-        rc = kram_unpack(pos[0], pos[1], NULL, false) ? 0 : 1;
-    } else if (strcmp(cmd, "verify") == 0) {
+        rc = kram_arc_unpack(pos[0], pos[1], NULL, false) ? 0 : 1;
+    } else if (strcmp(cmd, "verify") == 0 || strcmp(cmd, "test") == 0) {
         if (npos < 1) { print_usage(); return 1; }
-        rc = kram_unpack(pos[0], NULL, NULL, false) ? 0 : 1;
-    } else if (strcmp(cmd, "info") == 0) {
+        rc = kram_arc_unpack(pos[0], NULL, NULL, false) ? 0 : 1;
+    } else if (strcmp(cmd, "info") == 0 || strcmp(cmd, "list") == 0) {
         if (npos < 1) { print_usage(); return 1; }
-        rc = kram_info(pos[0]) ? 0 : 1;
+        rc = kram_arc_info(pos[0]) ? 0 : 1;
+    } else if (strcmp(cmd, "convert") == 0) {
+        if (npos < 2) { print_usage(); return 1; }
+        rc = kram_arc_convert(pos[0], pos[1], fmt, mode, &nopts) ? 0 : 1;
     } else if (strcmp(cmd, "bench") == 0) {
         const char *corpus = (npos >= 1) ? pos[0] : "bench\\corpus";
         rc = kram_run_bench(corpus, modes_csv, nopts.model_spec, nopts.use_fp8, nopts.chunk_len);
