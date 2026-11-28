@@ -161,6 +161,41 @@ bool kram_collect_inputs(const char *input_path, kram_in_list_t *out) {
     return true;
 }
 
+bool kram_collect_inputs_multi(const char **input_paths, size_t n_paths, kram_in_list_t *out) {
+    if (n_paths == 0) return false;
+    if (n_paths == 1) return kram_collect_inputs(input_paths[0], out);
+    memset(out, 0, sizeof(*out));
+    for (size_t i = 0; i < n_paths; i++) {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (!GetFileAttributesExA(input_paths[i], GetFileExInfoStandard, &fad)) continue;
+        if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            const char *base = kram_get_basename(input_paths[i]);
+            kram_in_list_t sub = {0};
+            collect_walk_rec(input_paths[i], "", &sub);
+            for (size_t j = 0; j < sub.count; j++) {
+                char pref[MAX_PATH * 2];
+                snprintf(pref, sizeof(pref), "%s/%s", base, sub.items[j].rel_path);
+                if (out->count == out->cap) {
+                    out->cap = out->cap ? out->cap * 2 : 64;
+                    out->items = (kram_in_file_t *)realloc(out->items, out->cap * sizeof(kram_in_file_t));
+                }
+                kram_in_file_t *it = &out->items[out->count++];
+                it->rel_path = _strdup(pref);
+                it->full_path = _strdup(sub.items[j].full_path);
+                it->size = sub.items[j].size;
+                it->mtime_unix = sub.items[j].mtime_unix;
+                it->dos_time = sub.items[j].dos_time;
+            }
+            kram_in_list_free(&sub);
+        } else {
+            uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+            in_list_push(out, kram_get_basename(input_paths[i]), input_paths[i], sz, &fad.ftLastWriteTime);
+        }
+    }
+    if (out->count > 1) qsort(out->items, out->count, sizeof(kram_in_file_t), cmp_in_file);
+    return out->count > 0;
+}
+
 void kram_in_list_free(kram_in_list_t *list) {
     if (!list) return;
     for (size_t i = 0; i < list->count; i++) {
@@ -445,6 +480,56 @@ bool kram_arc_info(const char *archive_path) {
             fprintf(stderr, "Error: unrecognized archive format: %s\n", archive_path);
             return false;
     }
+}
+
+void kram_arc_listing_free(kram_arc_listing_t *lst) {
+    if (!lst) return;
+    for (size_t i = 0; i < lst->n_entries; i++) free(lst->entries[i].path);
+    free(lst->entries);
+    free(lst->buckets);
+    memset(lst, 0, sizeof(*lst));
+}
+
+bool kram_arc_list(const char *archive_path, kram_arc_listing_t *out) {
+    memset(out, 0, sizeof(*out));
+    kram_arc_fmt_t fmt = arc_fmt_from_file(archive_path);
+    switch (fmt) {
+        case ARC_FMT_KRM: return kram_list_krm(archive_path, out);
+        case ARC_FMT_ZIP: return zip_arc_list(archive_path, out);
+        case ARC_FMT_RAR: return rar_arc_list(archive_path, out);
+        case ARC_FMT_ARJ: return arj_arc_list(archive_path, out);
+        default: return false;
+    }
+}
+
+bool kram_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out) {
+    buf_init(out);
+    kram_arc_fmt_t fmt = arc_fmt_from_file(archive_path);
+    switch (fmt) {
+        case ARC_FMT_KRM: return kram_extract_one_krm(archive_path, entry_path, out);
+        case ARC_FMT_ZIP: return zip_arc_extract_one(archive_path, entry_path, out);
+        case ARC_FMT_RAR: return rar_arc_extract_one(archive_path, entry_path, out);
+        case ARC_FMT_ARJ: return arj_arc_extract_one(archive_path, entry_path, out);
+        default: return false;
+    }
+}
+
+bool kram_arc_pack_multi(const char **input_paths, size_t n_paths, const char *output_path,
+                         kram_arc_fmt_t fmt, kram_mode_t mode, const kram_neural_opts_t *nopts,
+                         kram_pack_stats_t *stats, bool quiet) {
+    if (fmt == ARC_FMT_AUTO) fmt = arc_fmt_from_ext(output_path);
+    kram_in_list_t fl;
+    if (!kram_collect_inputs_multi(input_paths, n_paths, &fl)) return false;
+    bool ok = false;
+    switch (fmt) {
+        case ARC_FMT_KRM: ok = kram_pack_list(&fl, output_path, mode, nopts, stats, quiet); break;
+        case ARC_FMT_ZIP: ok = zip_arc_pack_list(&fl, output_path, mode, stats, quiet); break;
+        case ARC_FMT_RAR: ok = rar_arc_pack_list(&fl, output_path, mode, stats, quiet); break;
+        case ARC_FMT_ARJ: ok = arj_arc_pack_list(&fl, output_path, mode, stats, quiet); break;
+        default:          ok = kram_pack_list(&fl, output_path, mode, nopts, stats, quiet); break;
+    }
+    kram_in_list_free(&fl);
+    return ok;
 }
 
 static void remove_dir_rec(const char *dir) {

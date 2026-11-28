@@ -412,10 +412,66 @@ typedef struct {
 } kram_in_list_t;
 
 bool kram_collect_inputs(const char *input_path, kram_in_list_t *out);
+bool kram_collect_inputs_multi(const char **input_paths, size_t n_paths, kram_in_list_t *out);
 void kram_in_list_free(kram_in_list_t *list);
 bool kram_safe_out_path(const char *out_dir, const char *entry_name, char *dst, size_t dst_cap);
 uint32_t kram_crc32(const uint8_t *data, size_t len);
 uint32_t kram_crc32_update(uint32_t crc, const uint8_t *data, size_t len);
+
+/* Structured archive listing (for GUI explorer, inspector & quick preview) */
+typedef struct {
+    char *path;
+    uint64_t raw_size;
+    uint64_t packed_size;
+    uint32_t checksum;
+    char method[24];
+    bool is_dir;
+    bool has_blake3;
+} kram_list_entry_t;
+
+typedef struct {
+    char sclass[24];
+    char codec[16];
+    uint64_t raw_size;
+    uint64_t comp_size;
+} kram_list_bucket_t;
+
+typedef struct {
+    kram_arc_fmt_t fmt;
+    char format_detail[32];
+    uint64_t total_raw_bytes;
+    uint64_t archive_bytes;
+    uint64_t dedup_saved_bytes;
+    kram_list_entry_t *entries;
+    size_t n_entries;
+    kram_list_bucket_t *buckets;
+    size_t n_buckets;
+} kram_arc_listing_t;
+
+void kram_arc_listing_free(kram_arc_listing_t *lst);
+bool kram_arc_list(const char *archive_path, kram_arc_listing_t *out);
+bool kram_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out);
+bool kram_arc_pack_multi(const char **input_paths, size_t n_paths, const char *output_path,
+                         kram_arc_fmt_t fmt, kram_mode_t mode, const kram_neural_opts_t *nopts,
+                         kram_pack_stats_t *stats, bool quiet);
+
+/* Per-format list / extract-one / pack-list hooks */
+bool kram_list_krm(const char *archive_path, kram_arc_listing_t *out);
+bool kram_extract_one_krm(const char *archive_path, const char *entry_path, kram_buf_t *out);
+bool kram_pack_list(const kram_in_list_t *fl, const char *output_path, kram_mode_t mode,
+                    const kram_neural_opts_t *nopts, kram_pack_stats_t *stats, bool quiet);
+
+bool zip_arc_pack_list(const kram_in_list_t *fl, const char *output_path, kram_mode_t mode, kram_pack_stats_t *stats, bool quiet);
+bool zip_arc_list(const char *archive_path, kram_arc_listing_t *out);
+bool zip_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out);
+
+bool rar_arc_pack_list(const kram_in_list_t *fl, const char *output_path, kram_mode_t mode, kram_pack_stats_t *stats, bool quiet);
+bool rar_arc_list(const char *archive_path, kram_arc_listing_t *out);
+bool rar_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out);
+
+bool arj_arc_pack_list(const kram_in_list_t *fl, const char *output_path, kram_mode_t mode, kram_pack_stats_t *stats, bool quiet);
+bool arj_arc_list(const char *archive_path, kram_arc_listing_t *out);
+bool arj_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out);
 
 /* Shared length-limited canonical MSB-first Huffman helpers (ARJ & RAR5) */
 void kram_huff_build_lengths(const uint32_t *freqs, size_t n, int max_bits, uint8_t *lens_out, bool force_two_syms);

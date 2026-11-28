@@ -833,11 +833,11 @@ static void par_rar5_compress(size_t i, void *arg) {
     w->ok = true;
 }
 
-bool rar_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode,
-                  kram_pack_stats_t *stats, bool quiet) {
+bool rar_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kram_mode_t mode,
+                       kram_pack_stats_t *stats, bool quiet) {
     double t0 = kram_now_sec();
-    kram_in_list_t fl;
-    if (!kram_collect_inputs(input_path, &fl)) return false;
+    if (!fl_in || fl_in->count == 0) return false;
+    const kram_in_list_t fl = *fl_in;
 
     rar_pack_work_t *work = (rar_pack_work_t *)calloc(fl.count, sizeof(rar_pack_work_t));
     rar_pack_ctx_t ctx = { &fl, work, mode };
@@ -849,7 +849,7 @@ bool rar_arc_pack(const char *input_path, const char *output_path, kram_mode_t m
         if (!work[i].ok) {
             fprintf(stderr, "Error compressing file for RAR5: %s\n", fl.items[i].full_path);
             for (size_t j = 0; j < fl.count; j++) buf_free(&work[j].comp);
-            free(work); kram_in_list_free(&fl); return false;
+            free(work); return false;
         }
         total_raw += work[i].raw_size;
         est += 64 + strlen(fl.items[i].rel_path) + work[i].comp.len;
@@ -917,8 +917,16 @@ bool rar_arc_pack(const char *input_path, const char *output_path, kram_mode_t m
     }
 
     buf_free(&out);
-    kram_in_list_free(&fl);
     return wrote;
+}
+
+bool rar_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode,
+                  kram_pack_stats_t *stats, bool quiet) {
+    kram_in_list_t fl;
+    if (!kram_collect_inputs(input_path, &fl)) return false;
+    bool ok = rar_arc_pack_list(&fl, output_path, mode, stats, quiet);
+    kram_in_list_free(&fl);
+    return ok;
 }
 
 /* ============================================================================
@@ -1477,4 +1485,94 @@ bool rar_arc_info(const char *archive_path) {
     free(entries);
     buf_free(&fbuf);
     return true;
+}
+
+bool rar_arc_list(const char *archive_path, kram_arc_listing_t *out) {
+    memset(out, 0, sizeof(*out));
+    kram_buf_t fbuf;
+    buf_init(&fbuf);
+    if (!kram_read_file(archive_path, &fbuf)) return false;
+    rar_entry_t *entries = NULL;
+    size_t count = 0;
+    int ver = rar_detect_and_parse(fbuf.data, fbuf.len, &entries, &count);
+    if (ver == 0) { buf_free(&fbuf); return false; }
+
+    out->fmt = ARC_FMT_RAR;
+    snprintf(out->format_detail, sizeof(out->format_detail), "RAR%d", ver);
+    out->archive_bytes = fbuf.len;
+    out->n_entries = count;
+    if (count > 0) {
+        out->entries = (kram_list_entry_t *)calloc(count, sizeof(kram_list_entry_t));
+        for (size_t i = 0; i < count; i++) {
+            out->entries[i].path = entries[i].name; /* transfer ownership */
+            out->entries[i].raw_size = entries[i].unp_size;
+            out->entries[i].packed_size = entries[i].comp_size;
+            out->entries[i].checksum = entries[i].crc32;
+            out->entries[i].is_dir = entries[i].is_dir;
+            if (entries[i].method == 0) snprintf(out->entries[i].method, sizeof(out->entries[i].method), "Store");
+            else snprintf(out->entries[i].method, sizeof(out->entries[i].method), "M%u-LZSS", entries[i].method);
+            if (!entries[i].is_dir) out->total_raw_bytes += entries[i].unp_size;
+        }
+    }
+    free(entries);
+    buf_free(&fbuf);
+    return true;
+}
+
+bool rar_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out) {
+    buf_init(out);
+    kram_buf_t fbuf;
+    buf_init(&fbuf);
+    if (!kram_read_file(archive_path, &fbuf)) return false;
+    rar_entry_t *entries = NULL;
+    size_t count = 0;
+    int ver = rar_detect_and_parse(fbuf.data, fbuf.len, &entries, &count);
+    if (ver == 0) { buf_free(&fbuf); return false; }
+
+    rar5_dec_state_t st5; memset(&st5, 0, sizeof(st5));
+    rar4_dec_state_t st4; memset(&st4, 0, sizeof(st4));
+    bool found = false, ok = false;
+
+    for (size_t i = 0; i < count; i++) {
+        const rar_entry_t *e = &entries[i];
+        if (e->is_dir) continue;
+        bool is_target = (_stricmp(e->name, entry_path) == 0);
+        /* For solid archives we must decode preceding solid entries; otherwise skip straight to target */
+        bool need_decode = is_target || (i + 1 < count && entries[i + 1].is_solid);
+        if (!need_decode) continue;
+
+        kram_buf_t tmp;
+        buf_init_cap(&tmp, (size_t)e->unp_size);
+        bool dok = false;
+        if (!e->is_encrypted) {
+            const uint8_t *src = fbuf.data + e->data_offset;
+            if (e->method == 0 && e->comp_size == e->unp_size) {
+                if (e->unp_size > 0) buf_append(&tmp, src, (size_t)e->unp_size);
+                dok = true;
+            } else if (ver == 5) {
+                dok = rar5_decompress(&st5, src, (size_t)e->comp_size, (size_t)e->unp_size,
+                                      e->dict_size, e->is_solid, &tmp);
+            } else if (ver == 4 && e->unp_ver == 29) {
+                dok = rar4_decompress_v29(&st4, src, (size_t)e->comp_size, (size_t)e->unp_size,
+                                          e->is_solid, &tmp);
+            }
+            if (dok && e->has_crc && kram_crc32(tmp.data, tmp.len) != e->crc32) dok = false;
+        }
+        if (is_target) {
+            found = true;
+            ok = dok;
+            if (ok) *out = tmp;
+            else buf_free(&tmp);
+            break;
+        }
+        buf_free(&tmp);
+    }
+
+    free(st5.win);
+    free(st4.win);
+    for (size_t i = 0; i < count; i++) free(entries[i].name);
+    free(entries);
+    buf_free(&fbuf);
+    if (!found || !ok) buf_free(out);
+    return found && ok;
 }

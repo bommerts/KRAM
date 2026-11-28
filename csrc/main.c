@@ -1,4 +1,5 @@
 #include "kram.h"
+#include <windows.h>
 
 /* ============================================================================
  * KRAM Pure C Command-Line Interface (.krm, .zip, .rar, .arj)
@@ -13,6 +14,7 @@ static void print_usage(void) {
            "  kram verify <archive>\n"
            "  kram info <archive>   (alias: list)\n"
            "  kram convert <in_archive> <out_archive> [--format krm|zip|rar|arj] [--mode ...]\n"
+           "  kram gui [folder_or_archive]       (launches kramgui.exe desktop app)\n"
            "  kram bench [corpus_dir] [--modes fast,balanced,max,neural] [--model ...] [--fp8|--bf16] [--ctx 512|1024]\n");
 }
 
@@ -79,6 +81,25 @@ int main(int argc, char **argv) {
     } else if (strcmp(cmd, "convert") == 0) {
         if (npos < 2) { print_usage(); return 1; }
         rc = kram_arc_convert(pos[0], pos[1], fmt, mode, &nopts) ? 0 : 1;
+    } else if (strcmp(cmd, "gui") == 0) {
+        char exe_dir[MAX_PATH * 2] = {0}, gui_exe[MAX_PATH * 2] = {0}, args[MAX_PATH * 2] = {0};
+        GetModuleFileNameA(NULL, exe_dir, sizeof(exe_dir));
+        char *sl = strrchr(exe_dir, '\\');
+        if (sl) sl[1] = '\0';
+        snprintf(gui_exe, sizeof(gui_exe), "%skramgui.exe", exe_dir);
+        if (npos >= 1) snprintf(args, sizeof(args), "\"%s\"", pos[0]);
+        STARTUPINFOA si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {0};
+        char cmdline[MAX_PATH * 4];
+        snprintf(cmdline, sizeof(cmdline), "\"%s\" %s", gui_exe, args);
+        if (CreateProcessA(gui_exe, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            rc = 0;
+        } else {
+            fprintf(stderr, "Error: could not launch %s\n", gui_exe);
+            rc = 1;
+        }
     } else if (strcmp(cmd, "bench") == 0) {
         const char *corpus = (npos >= 1) ? pos[0] : "bench\\corpus";
         rc = kram_run_bench(corpus, modes_csv, nopts.model_spec, nopts.use_fp8, nopts.chunk_len);

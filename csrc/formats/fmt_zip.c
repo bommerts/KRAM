@@ -87,11 +87,11 @@ static void par_zip_compress(size_t i, void *arg) {
     w->ok = true;
 }
 
-bool zip_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode,
-                  kram_pack_stats_t *stats, bool quiet) {
+bool zip_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kram_mode_t mode,
+                       kram_pack_stats_t *stats, bool quiet) {
     double t0 = kram_now_sec();
-    kram_in_list_t fl;
-    if (!kram_collect_inputs(input_path, &fl)) return false;
+    if (!fl_in || fl_in->count == 0) return false;
+    const kram_in_list_t fl = *fl_in;
 
     int level = (mode == MODE_FAST) ? 1 : (mode == MODE_BALANCED ? 6 : 9);
     zip_pack_work_t *work = (zip_pack_work_t *)calloc(fl.count, sizeof(zip_pack_work_t));
@@ -104,7 +104,7 @@ bool zip_arc_pack(const char *input_path, const char *output_path, kram_mode_t m
         if (!work[i].ok) {
             fprintf(stderr, "Error compressing file for ZIP: %s\n", fl.items[i].full_path);
             for (size_t j = 0; j < fl.count; j++) buf_free(&work[j].comp);
-            free(work); kram_in_list_free(&fl); return false;
+            free(work); return false;
         }
         total_raw += work[i].raw_size;
         est_size += 128 + strlen(fl.items[i].rel_path) * 2 + work[i].comp.len;
@@ -243,8 +243,16 @@ bool zip_arc_pack(const char *input_path, const char *output_path, kram_mode_t m
     }
 
     buf_free(&out);
-    kram_in_list_free(&fl);
     return wrote;
+}
+
+bool zip_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode,
+                  kram_pack_stats_t *stats, bool quiet) {
+    kram_in_list_t fl;
+    if (!kram_collect_inputs(input_path, &fl)) return false;
+    bool ok = zip_arc_pack_list(&fl, output_path, mode, stats, quiet);
+    kram_in_list_free(&fl);
+    return ok;
 }
 
 /* ============================================================================
@@ -538,4 +546,90 @@ bool zip_arc_info(const char *archive_path) {
     free(entries);
     buf_free(&fbuf);
     return true;
+}
+
+bool zip_arc_list(const char *archive_path, kram_arc_listing_t *out) {
+    memset(out, 0, sizeof(*out));
+    kram_buf_t fbuf;
+    buf_init(&fbuf);
+    if (!kram_read_file(archive_path, &fbuf)) return false;
+    zip_entry_t *entries = NULL;
+    size_t count = 0;
+    if (!zip_parse_cd(fbuf.data, fbuf.len, &entries, &count)) { buf_free(&fbuf); return false; }
+
+    out->fmt = ARC_FMT_ZIP;
+    snprintf(out->format_detail, sizeof(out->format_detail), "ZIP/ZIP64");
+    out->archive_bytes = fbuf.len;
+    out->n_entries = count;
+    if (count > 0) {
+        out->entries = (kram_list_entry_t *)calloc(count, sizeof(kram_list_entry_t));
+        for (size_t i = 0; i < count; i++) {
+            out->entries[i].path = entries[i].name; /* transfer ownership */
+            out->entries[i].raw_size = entries[i].uncomp_size;
+            out->entries[i].packed_size = entries[i].comp_size;
+            out->entries[i].checksum = entries[i].crc32;
+            out->entries[i].is_dir = entries[i].is_dir;
+            snprintf(out->entries[i].method, sizeof(out->entries[i].method), "%s",
+                     entries[i].method == 0 ? "Store" : (entries[i].method == 8 ? "Deflate" : "Other"));
+            if (!entries[i].is_dir) out->total_raw_bytes += entries[i].uncomp_size;
+        }
+    }
+    free(entries);
+    buf_free(&fbuf);
+    return true;
+}
+
+bool zip_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out) {
+    buf_init(out);
+    kram_buf_t fbuf;
+    buf_init(&fbuf);
+    if (!kram_read_file(archive_path, &fbuf)) return false;
+    zip_entry_t *entries = NULL;
+    size_t count = 0;
+    if (!zip_parse_cd(fbuf.data, fbuf.len, &entries, &count)) { buf_free(&fbuf); return false; }
+
+    bool ok = false;
+    for (size_t i = 0; i < count; i++) {
+        if (!entries[i].is_dir && _stricmp(entries[i].name, entry_path) == 0) {
+            const zip_entry_t *e = &entries[i];
+            if (!(e->flags & 1) && e->lfh_offset + 30 <= fbuf.len && rd_u32le(fbuf.data + e->lfh_offset) == ZIP_SIG_LFH) {
+                uint16_t nlen = rd_u16le(fbuf.data + e->lfh_offset + 26);
+                uint16_t elen = rd_u16le(fbuf.data + e->lfh_offset + 28);
+                uint64_t off = e->lfh_offset + 30 + nlen + elen;
+                if (off + e->comp_size <= fbuf.len) {
+                    buf_reserve(out, (size_t)e->uncomp_size);
+                    if (e->method == ZIP_METHOD_STORE && e->comp_size == e->uncomp_size) {
+                        if (e->uncomp_size > 0) buf_append(out, fbuf.data + off, (size_t)e->uncomp_size);
+                        ok = true;
+                    } else if (e->method == ZIP_METHOD_DEFLATE) {
+                        z_stream zs; memset(&zs, 0, sizeof(zs));
+                        if (inflateInit2(&zs, -15) == Z_OK) {
+                            zs.next_in = (Bytef *)(fbuf.data + off);
+                            zs.avail_in = (uInt)e->comp_size;
+                            int ret = Z_OK;
+                            while (ret == Z_OK) {
+                                buf_reserve(out, 65536);
+                                zs.next_out = out->data + out->len;
+                                size_t av = out->cap - out->len;
+                                zs.avail_out = (av > 0x40000000u) ? 0x40000000u : (uInt)av;
+                                size_t bef = zs.avail_out;
+                                ret = inflate(&zs, Z_NO_FLUSH);
+                                out->len += bef - zs.avail_out;
+                                if (ret == Z_BUF_ERROR) break;
+                            }
+                            inflateEnd(&zs);
+                            ok = (ret == Z_STREAM_END && out->len == e->uncomp_size);
+                        }
+                    }
+                    if (ok && kram_crc32(out->data, out->len) != e->crc32) ok = false;
+                }
+            }
+            break;
+        }
+    }
+    for (size_t i = 0; i < count; i++) free(entries[i].name);
+    free(entries);
+    buf_free(&fbuf);
+    if (!ok) buf_free(out);
+    return ok;
 }

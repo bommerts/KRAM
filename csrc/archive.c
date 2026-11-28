@@ -34,38 +34,6 @@ static void flist_free(file_list_t *fl) {
     free(fl->items);
 }
 
-static void walk_dir_rec(const char *root, const char *rel_prefix, file_list_t *fl) {
-    char pattern[MAX_PATH * 2];
-    if (rel_prefix[0]) snprintf(pattern, sizeof(pattern), "%s\\%s\\*", root, rel_prefix);
-    else snprintf(pattern, sizeof(pattern), "%s\\*", root);
-
-    WIN32_FIND_DATAA ffd;
-    HANDLE h = FindFirstFileA(pattern, &ffd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (strcmp(ffd.cFileName, ".") == 0 || strcmp(ffd.cFileName, "..") == 0) continue;
-        char next_rel[MAX_PATH * 2];
-        if (rel_prefix[0]) snprintf(next_rel, sizeof(next_rel), "%s/%s", rel_prefix, ffd.cFileName);
-        else snprintf(next_rel, sizeof(next_rel), "%s", ffd.cFileName);
-
-        char full[MAX_PATH * 2];
-        if (rel_prefix[0]) snprintf(full, sizeof(full), "%s\\%s\\%s", root, rel_prefix, ffd.cFileName);
-        else snprintf(full, sizeof(full), "%s\\%s", root, ffd.cFileName);
-
-        if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            char win_rel[MAX_PATH * 2];
-            if (rel_prefix[0]) snprintf(win_rel, sizeof(win_rel), "%s\\%s", rel_prefix, ffd.cFileName);
-            else snprintf(win_rel, sizeof(win_rel), "%s", ffd.cFileName);
-            walk_dir_rec(root, win_rel, fl);
-        } else {
-            /* Normalize slashes in rel_path to '/' */
-            for (char *p = next_rel; *p; p++) if (*p == '\\') *p = '/';
-            flist_push(fl, next_rel, full);
-        }
-    } while (FindNextFileA(h, &ffd));
-    FindClose(h);
-}
-
 /* Sort files by (ext, full_rel_path) to preserve crate/package directory locality! */
 static int cmp_file_item(const void *a, const void *b) {
     const file_item_t *fa = (const file_item_t *)a;
@@ -161,26 +129,17 @@ static bool neural_eligible_class(kram_sclass_t sc) {
             sc == SCLASS_XML_MARKUP || sc == SCLASS_STRUCTURED_TEXT);
 }
 
-bool kram_pack(const char *input_path, const char *output_path, kram_mode_t mode,
-               const kram_neural_opts_t *nopts, kram_pack_stats_t *stats, bool quiet) {
+bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram_mode_t mode,
+                    const kram_neural_opts_t *nopts, kram_pack_stats_t *stats, bool quiet) {
     double t0 = kram_now_sec();
-
-    DWORD attr = GetFileAttributesA(input_path);
-    if (attr == INVALID_FILE_ATTRIBUTES) {
-        fprintf(stderr, "Error: input path not found: %s\n", input_path);
+    if (!in_list || in_list->count == 0) {
+        fprintf(stderr, "Error: no input files to pack\n");
         return false;
     }
 
     file_list_t fl = {0};
-    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
-        walk_dir_rec(input_path, "", &fl);
-    } else {
-        flist_push(&fl, kram_get_basename(input_path), input_path);
-    }
-    if (fl.count == 0) {
-        fprintf(stderr, "Error: no files found in %s\n", input_path);
-        flist_free(&fl);
-        return false;
+    for (size_t i = 0; i < in_list->count; i++) {
+        flist_push(&fl, in_list->items[i].rel_path, in_list->items[i].full_path);
     }
 
     qsort(fl.items, fl.count, sizeof(file_item_t), cmp_file_item);
@@ -605,4 +564,135 @@ bool kram_info(const char *archive_path) {
     buf_free(&fbuf);
     manifest_free(&man);
     return true;
+}
+
+bool kram_pack(const char *input_path, const char *output_path, kram_mode_t mode,
+               const kram_neural_opts_t *nopts, kram_pack_stats_t *stats, bool quiet) {
+    kram_in_list_t fl;
+    if (!kram_collect_inputs(input_path, &fl)) return false;
+    bool ok = kram_pack_list(&fl, output_path, mode, nopts, stats, quiet);
+    kram_in_list_free(&fl);
+    return ok;
+}
+
+bool kram_list_krm(const char *archive_path, kram_arc_listing_t *out) {
+    memset(out, 0, sizeof(*out));
+    kram_buf_t fbuf;
+    kram_manifest_t man;
+    size_t pay_off = 0;
+    if (!load_archive(archive_path, &fbuf, &man, &pay_off)) return false;
+
+    out->fmt = ARC_FMT_KRM;
+    snprintf(out->format_detail, sizeof(out->format_detail), "KRAM v%u", man.version);
+    out->total_raw_bytes = man.total_raw_bytes;
+    out->archive_bytes = fbuf.len;
+    out->dedup_saved_bytes = man.total_dedup_saved;
+
+    out->n_buckets = man.n_buckets;
+    if (man.n_buckets > 0) {
+        out->buckets = (kram_list_bucket_t *)calloc(man.n_buckets, sizeof(kram_list_bucket_t));
+        for (size_t i = 0; i < man.n_buckets; i++) {
+            snprintf(out->buckets[i].sclass, sizeof(out->buckets[i].sclass), "%s", sclass_name(man.buckets[i].sclass));
+            snprintf(out->buckets[i].codec, sizeof(out->buckets[i].codec), "%s", codec_name(man.buckets[i].codec));
+            out->buckets[i].raw_size = man.buckets[i].raw_size;
+            out->buckets[i].comp_size = man.buckets[i].compressed_size;
+        }
+    }
+
+    double overall_ratio = (man.total_raw_bytes > 0) ? ((double)fbuf.len / (double)man.total_raw_bytes) : 1.0;
+    out->n_entries = man.n_files;
+    if (man.n_files > 0) {
+        out->entries = (kram_list_entry_t *)calloc(man.n_files, sizeof(kram_list_entry_t));
+        for (size_t i = 0; i < man.n_files; i++) {
+            const kram_file_entry_t *fe = &man.files[i];
+            kram_list_entry_t *le = &out->entries[i];
+            le->path = _strdup(fe->path);
+            le->raw_size = fe->raw_size;
+            /* Estimate per-file solid packed share proportionally using its bucket ratios if available */
+            double est = (double)fe->raw_size * overall_ratio;
+            if (fe->root.n_streams > 0) {
+                double sum_est = 0.0;
+                for (size_t s = 0; s < fe->root.n_streams; s++) {
+                    const kram_stream_recipe_t *sr = &fe->root.streams[s];
+                    double r = overall_ratio;
+                    if (sr->n_chunks > 0 && sr->chunk_ids[0] < man.n_chunks) {
+                        uint16_t bid = man.chunks[sr->chunk_ids[0]].bucket_id;
+                        if (bid < man.n_buckets && man.buckets[bid].raw_size > 0) {
+                            r = (double)man.buckets[bid].compressed_size / (double)man.buckets[bid].raw_size;
+                        }
+                    }
+                    sum_est += (double)sr->raw_len * r;
+                }
+                if (sum_est > 0.0) est = sum_est;
+            }
+            le->packed_size = (uint64_t)(est + 0.5);
+            le->checksum = rd_u32le(fe->blake3);
+            snprintf(le->method, sizeof(le->method), "%s", tx_kind_name(fe->root.kind));
+            le->is_dir = false;
+            le->has_blake3 = true;
+        }
+    }
+
+    buf_free(&fbuf);
+    manifest_free(&man);
+    return true;
+}
+
+bool kram_extract_one_krm(const char *archive_path, const char *entry_path, kram_buf_t *out) {
+    buf_init(out);
+    kram_buf_t fbuf;
+    kram_manifest_t man;
+    size_t pay_off = 0;
+    if (!load_archive(archive_path, &fbuf, &man, &pay_off)) return false;
+
+    size_t target_idx = (size_t)-1;
+    for (size_t i = 0; i < man.n_files; i++) {
+        if (_stricmp(man.files[i].path, entry_path) == 0) { target_idx = i; break; }
+    }
+    if (target_idx == (size_t)-1) {
+        buf_free(&fbuf); manifest_free(&man); return false;
+    }
+
+    kram_buf_t *bkt_raw = man.n_buckets ? (kram_buf_t *)calloc(man.n_buckets, sizeof(kram_buf_t)) : NULL;
+    bool *bkt_ok = man.n_buckets ? (bool *)calloc(man.n_buckets, sizeof(bool)) : NULL;
+    bkt_dec_ctx_t bctx = { &man, fbuf.data + pay_off, bkt_raw, bkt_ok };
+    kram_parallel_for(man.n_buckets, kram_cpu_count(), par_decompress_bucket, &bctx);
+    for (size_t i = 0; i < man.n_buckets; i++) {
+        if (man.buckets[i].codec == CODEC_NEURAL_GPU) {
+            bkt_ok[i] = kram_neural_decompress(fbuf.data + pay_off + man.buckets[i].payload_offset,
+                                               (size_t)man.buckets[i].compressed_size, &bkt_raw[i]) &&
+                        (bkt_raw[i].len == man.buckets[i].raw_size);
+        }
+        if (!bkt_ok[i]) {
+            for (size_t j = 0; j < man.n_buckets; j++) buf_free(&bkt_raw[j]);
+            free(bkt_raw); free(bkt_ok); buf_free(&fbuf); manifest_free(&man); return false;
+        }
+    }
+    free(bkt_ok);
+    buf_free(&fbuf);
+
+    kram_buf_t *decoded = (kram_buf_t *)calloc(man.n_files, sizeof(kram_buf_t));
+    bool ok = true;
+    const kram_file_entry_t *fe = &man.files[target_idx];
+    if (fe->root.kind == TX_DELTA_REF) {
+        uint32_t bidx = 0;
+        if (!tx_delta_base_idx(fe->root.meta.data, fe->root.meta.len, &bidx) || bidx >= man.n_files) ok = false;
+        else ok = reconstruct_node(&man.files[bidx].root, &man, bkt_raw, decoded, &decoded[bidx]);
+    }
+    if (ok) {
+        ok = reconstruct_node(&fe->root, &man, bkt_raw, decoded, out);
+        if (ok) {
+            uint8_t h[32];
+            kram_blake3(out->data, out->len, h);
+            if (memcmp(h, fe->blake3, 32) != 0) ok = false;
+        }
+    }
+
+    for (size_t i = 0; i < man.n_files; i++) buf_free(&decoded[i]);
+    free(decoded);
+    for (size_t i = 0; i < man.n_buckets; i++) buf_free(&bkt_raw[i]);
+    free(bkt_raw);
+    manifest_free(&man);
+    if (!ok) buf_free(out);
+    return ok;
 }

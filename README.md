@@ -35,6 +35,10 @@
   - `safetensors.c`: Zero-copy Win32 mmap loader for single & sharded `.safetensors` (`Qwen2.5-0.5B`, `1.5B`, `3B`)
   - `cuda_neural.c`: Dynamically loads `nvcuda.dll`, `nvrtc64_120_0.dll`, `cublas64_12.dll`, `cublasLt64_12.dll`; NVRTC CUDA kernels (Tiled Warp-Shared Flash-GQA, deterministic Top-512 CDF, zero-sync on-GPU 64-bit rANS decode), FP8 E4M3 & BF16 Tensor Core `cublasLt`, CUDA Graphs, and 32-token cross-window KV warm-start
 
+- **Native Pure C Win32 Desktop GUI & Explorer Integration (`csrc/gui/`)**:
+  - `kramgui.exe`: WinRAR-inspired modern archive manager with **System / Light / Dark** theming on every window & modal dialog, 3-pane explorer (Places/Drives sidebar, custom-drawn ListView with inline color-coded compression ratio bars, Live Inspector & Zero-Extract Quick Preview), drag-and-drop, and non-blocking threaded progress windows
+  - `gui_shell.c`: One-click per-user (`HKCU`, no admin required) Windows Explorer cascading right-click context menus (`KRAM` pack submenu on files/folders + `KRAM Archive` extract/verify/shrink submenu on `.krm`/`.zip`/`.rar`/`.arj`) and `.krm` file association with custom multi-res icon (`kram.ico`)
+
 ## Build (MSVC x64)
 
 ```bat
@@ -42,7 +46,18 @@ vendor\build_vendor.bat
 build.bat
 ```
 
-*(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
+Produces both **`kram.exe`** (CLI) and **`kramgui.exe`** (Windows Desktop GUI). *(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
+
+## Desktop GUI & Explorer Right-Click Menus
+
+```bat
+kramgui.exe                           # Open KRAM Explorer GUI
+kramgui.exe archive.krm               # Open straight inside an archive (.krm/.zip/.rar/.arj)
+kramgui.exe --register-shell          # Install Windows Explorer right-click menus (HKCU, no admin)
+kramgui.exe --unregister-shell        # Remove Windows Explorer right-click menus
+```
+
+*(You can also install/remove Explorer right-click menus and switch between **System / Light / Dark** themes directly from the toolbar or `Tools -> Appearance & Explorer Right-Click Menus...` inside `kramgui.exe`.)*
 
 ## CLI Usage
 

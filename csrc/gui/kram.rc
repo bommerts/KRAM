@@ -1,0 +1,4 @@
+#include <windows.h>
+
+1 ICON "kram.ico"
+1 24 "kram.manifest"

@@ -716,11 +716,11 @@ static void arj_write_header(kram_buf_t *out, uint8_t method, uint8_t file_type,
     buf_free(&hdr);
 }
 
-bool arj_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode,
-                  kram_pack_stats_t *stats, bool quiet) {
+bool arj_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kram_mode_t mode,
+                       kram_pack_stats_t *stats, bool quiet) {
     double t0 = kram_now_sec();
-    kram_in_list_t fl;
-    if (!kram_collect_inputs(input_path, &fl)) return false;
+    if (!fl_in || fl_in->count == 0) return false;
+    const kram_in_list_t fl = *fl_in;
 
     arj_pack_work_t *work = (arj_pack_work_t *)calloc(fl.count, sizeof(arj_pack_work_t));
     arj_pack_ctx_t ctx = { &fl, work, mode };
@@ -732,7 +732,7 @@ bool arj_arc_pack(const char *input_path, const char *output_path, kram_mode_t m
         if (!work[i].ok) {
             fprintf(stderr, "Error compressing file for ARJ: %s\n", fl.items[i].full_path);
             for (size_t j = 0; j < fl.count; j++) buf_free(&work[j].comp);
-            free(work); kram_in_list_free(&fl); return false;
+            free(work); return false;
         }
         total_raw += work[i].raw_size;
         est += 64 + strlen(fl.items[i].rel_path) + work[i].comp.len;
@@ -778,8 +778,16 @@ bool arj_arc_pack(const char *input_path, const char *output_path, kram_mode_t m
     }
 
     buf_free(&out);
-    kram_in_list_free(&fl);
     return wrote;
+}
+
+bool arj_arc_pack(const char *input_path, const char *output_path, kram_mode_t mode,
+                  kram_pack_stats_t *stats, bool quiet) {
+    kram_in_list_t fl;
+    if (!kram_collect_inputs(input_path, &fl)) return false;
+    bool ok = arj_arc_pack_list(&fl, output_path, mode, stats, quiet);
+    kram_in_list_free(&fl);
+    return ok;
 }
 
 /* ============================================================================
@@ -1071,4 +1079,71 @@ bool arj_arc_info(const char *archive_path) {
     free(entries);
     buf_free(&fbuf);
     return true;
+}
+
+bool arj_arc_list(const char *archive_path, kram_arc_listing_t *out) {
+    memset(out, 0, sizeof(*out));
+    kram_buf_t fbuf;
+    buf_init(&fbuf);
+    if (!kram_read_file(archive_path, &fbuf)) return false;
+    arj_entry_t *entries = NULL;
+    size_t count = 0;
+    if (!arj_parse_archive(fbuf.data, fbuf.len, &entries, &count)) { buf_free(&fbuf); return false; }
+
+    out->fmt = ARC_FMT_ARJ;
+    snprintf(out->format_detail, sizeof(out->format_detail), "ARJ");
+    out->archive_bytes = fbuf.len;
+    out->n_entries = count;
+    if (count > 0) {
+        out->entries = (kram_list_entry_t *)calloc(count, sizeof(kram_list_entry_t));
+        for (size_t i = 0; i < count; i++) {
+            out->entries[i].path = entries[i].name; /* transfer ownership */
+            out->entries[i].raw_size = entries[i].orig_size;
+            out->entries[i].packed_size = entries[i].comp_size;
+            out->entries[i].checksum = entries[i].crc32;
+            out->entries[i].is_dir = (entries[i].file_type == 3);
+            if (entries[i].method == 0) snprintf(out->entries[i].method, sizeof(out->entries[i].method), "Store");
+            else if (entries[i].method <= 3) snprintf(out->entries[i].method, sizeof(out->entries[i].method), "M%u-Huff", entries[i].method);
+            else if (entries[i].method == 4) snprintf(out->entries[i].method, sizeof(out->entries[i].method), "M4-Fast");
+            else snprintf(out->entries[i].method, sizeof(out->entries[i].method), "M%u", entries[i].method);
+            if (!out->entries[i].is_dir) out->total_raw_bytes += entries[i].orig_size;
+        }
+    }
+    free(entries);
+    buf_free(&fbuf);
+    return true;
+}
+
+bool arj_arc_extract_one(const char *archive_path, const char *entry_path, kram_buf_t *out) {
+    buf_init(out);
+    kram_buf_t fbuf;
+    buf_init(&fbuf);
+    if (!kram_read_file(archive_path, &fbuf)) return false;
+    arj_entry_t *entries = NULL;
+    size_t count = 0;
+    if (!arj_parse_archive(fbuf.data, fbuf.len, &entries, &count)) { buf_free(&fbuf); return false; }
+
+    bool ok = false;
+    for (size_t i = 0; i < count; i++) {
+        const arj_entry_t *e = &entries[i];
+        if (e->file_type != 3 && _stricmp(e->name, entry_path) == 0 && !(e->flags & ARJ_GARBLED_FLAG)) {
+            const uint8_t *src = fbuf.data + e->data_offset;
+            buf_reserve(out, e->orig_size);
+            if (e->method == 0 && e->comp_size == e->orig_size) {
+                if (e->orig_size > 0) buf_append(out, src, e->orig_size);
+                ok = true;
+            } else if (e->method >= 1 && e->method <= 3) {
+                ok = arj_decompress_m13(src, e->comp_size, e->orig_size, out);
+            } else if (e->method == 4) {
+                ok = arj_decompress_m4(src, e->comp_size, e->orig_size, out);
+            }
+            if (ok && kram_crc32(out->data, out->len) != e->crc32) ok = false;
+            break;
+        }
+    }
+    for (size_t i = 0; i < count; i++) free(entries[i].name);
+    free(entries);
+    buf_free(&fbuf);
+    if (!ok) buf_free(out);
+    return ok;
 }
