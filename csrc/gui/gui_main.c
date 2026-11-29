@@ -712,11 +712,23 @@ static void action_pack_paths(HWND owner, const char **paths, size_t n_paths, kr
         snprintf(base, sizeof(base), "%s", paths[0]);
         size_t l = strlen(base);
         while (l > 0 && (base[l - 1] == '\\' || base[l - 1] == '/')) base[--l] = 0;
-        snprintf(cfg.out_path, sizeof(cfg.out_path), "%s%s", base, ext);
+        DWORD attr = GetFileAttributesA(base);
+        if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            char stem[MAX_PATH * 2];
+            strip_ext_copy(base, stem, sizeof(stem));
+            snprintf(cfg.out_path, sizeof(cfg.out_path), "%s%s", stem, ext);
+        } else {
+            snprintf(cfg.out_path, sizeof(cfg.out_path), "%s%s", base, ext);
+        }
     } else {
         char par[MAX_PATH * 2];
         parent_dir_copy(paths[0], par, sizeof(par));
-        snprintf(cfg.out_path, sizeof(cfg.out_path), "%s\\archive%s", par, ext);
+        const char *pbase = kram_get_basename(par);
+        if (pbase[0] && pbase[1] != ':') {
+            snprintf(cfg.out_path, sizeof(cfg.out_path), "%s\\%s%s", par, pbase, ext);
+        } else {
+            snprintf(cfg.out_path, sizeof(cfg.out_path), "%s\\archive%s", par, ext);
+        }
     }
 
     if (!quick && !gui_show_pack_dialog(owner, paths, n_paths, &cfg)) return;
@@ -2035,11 +2047,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
             LocalFree(wargv); kram_neural_shutdown(); gui_theme_shutdown(); CoUninitialize(); return 0;
         }
         if (_stricmp(cmd, "--quick-pack") == 0 && argc >= 4) {
-            char fmt_s[32], target[MAX_PATH * 2];
+            char fmt_s[32];
             gui_w2a(wargv[2], fmt_s, sizeof(fmt_s));
-            gui_w2a(wargv[3], target, sizeof(target));
-            const char *arr[1] = { target };
-            action_pack_paths(NULL, arr, 1, arc_fmt_parse(fmt_s), true);
+            int n = argc - 3;
+            char **paths = (char **)calloc((size_t)n, sizeof(char *));
+            const char **cpaths = (const char **)calloc((size_t)n, sizeof(const char *));
+            for (int i = 0; i < n; i++) {
+                paths[i] = (char *)malloc(MAX_PATH * 2);
+                gui_w2a(wargv[i + 3], paths[i], MAX_PATH * 2);
+                cpaths[i] = paths[i];
+            }
+            action_pack_paths(NULL, cpaths, (size_t)n, arc_fmt_parse(fmt_s), true);
+            for (int i = 0; i < n; i++) free(paths[i]);
+            free(paths); free(cpaths);
             LocalFree(wargv); kram_neural_shutdown(); gui_theme_shutdown(); CoUninitialize(); return 0;
         }
         if (_stricmp(cmd, "--extract-dialog") == 0 && argc >= 3) {

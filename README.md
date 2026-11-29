@@ -37,7 +37,7 @@
 
 - **Native Pure C Win32 Desktop GUI & Explorer Integration (`csrc/gui/`)**:
   - `kramgui.exe`: WinRAR-inspired modern archive manager with **System / Light / Dark** theming on every window & modal dialog, 3-pane explorer (Places/Drives sidebar, custom-drawn ListView with inline color-coded compression ratio bars, Live Inspector & Zero-Extract Quick Preview), drag-and-drop, and non-blocking threaded progress windows
-  - `gui_shell.c`: One-click per-user (`HKCU`, no admin required) Windows Explorer cascading right-click context menus (`KRAM` pack submenu on files/folders + `KRAM Archive` extract/verify/shrink submenu on `.krm`/`.zip`/`.rar`/`.arj`) and `.krm` file association with custom multi-res icon (`kram.ico`)
+  - `shell_ext.c` (`KramShellExt.dll`) + `shell_pkg/AppxManifest.xml`: Pure C17 COM `IExplorerCommand` + Windows 11 Sparse Package for **top-level Windows 11 right-click menus** (above *"Show more options"*) showing dynamic selected file/folder names (`Add to "<name>.krm"`, `.zip`, `.rar`, `.arj`, `Extract to "<name>\"`, `Shrink to "<name>.krm"`) plus classic `HKCU` fallback & `.krm` file association (no admin required)
 
 ## Build (MSVC x64)
 
@@ -46,7 +46,7 @@ vendor\build_vendor.bat
 build.bat
 ```
 
-Produces both **`kram.exe`** (CLI) and **`kramgui.exe`** (Windows Desktop GUI). *(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
+Produces **`kram.exe`** (CLI), **`kramgui.exe`** (Desktop GUI), and **`KramShellExt.dll`** (Windows 11 Explorer Shell Extension). *(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
 
 ## Desktop GUI & Explorer Right-Click Menus
 

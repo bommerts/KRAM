@@ -1,5 +1,7 @@
 # Build artifacts
 *.exe
+*.dll
+*.exp
 *.obj
 *.lib
 *.pdb

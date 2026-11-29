@@ -1345,12 +1345,12 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             SetTextColor(hdc, g_theme.text_secondary);
             RECT cr = { card.left + gui_dpi(12), card.top + gui_dpi(10), card.right - gui_dpi(12), card.bottom - gui_dpi(10) };
             const wchar_t *desc =
-                L"\u2022 Right-click ANY file or folder -> KRAM:\n"
-                L"    Add to archive..., Compress to .krm (Max), .zip, .rar (RAR5), .arj\n"
-                L"\u2022 Right-click .krm / .zip / .rar / .arj -> KRAM Archive:\n"
-                L"    Open with KRAM, Extract files..., Extract Here, Extract to subfolder\\, Test, Shrink to .krm\n"
-                L"\u2022 Registers per-user (HKCU) — no Administrator elevation required.\n"
-                L"  (On Windows 11, classic Explorer menus appear under 'Show more options' / Shift+Right-Click.)";
+                L"\u2022 Windows 11 Top-Level Menu (above 'Show more options') + Classic Menu:\n"
+                L"\u2022 Right-click ANY file(s) or folder -> KRAM >\n"
+                L"    Add to archive..., Add to \"<name>.krm\", \"<name>.zip\", \"<name>.rar\", \"<name>.arj\"\n"
+                L"\u2022 Right-click .krm / .zip / .rar / .arj -> KRAM >\n"
+                L"    Open with KRAM, Extract files..., Extract Here, Extract to \"<name>\\\", Test, Shrink to .krm\n"
+                L"\u2022 Registers per-user (Sparse Package + HKCU) — no Admin elevation required.";
             DrawTextW(hdc, desc, -1, &cr, DT_LEFT | DT_WORDBREAK);
 
             if (st->status_msg[0]) {
