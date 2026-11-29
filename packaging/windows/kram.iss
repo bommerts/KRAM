@@ -1,12 +1,12 @@
 ; ============================================================================
-; KRAM Archiver — Windows x64 Installer Script (Inno Setup 6)
-; Builds: dist\KRAM-Setup-1.0.0-x64.exe
+; KRAM Archiver - Windows x64 Installer Script (Inno Setup 6)
+; Builds: dist\KRAM-Setup-1.0.1-x64.exe
 ; Supports per-user zero-UAC install, Windows 11 + Classic Explorer menus,
 ; .kram/.krm file associations, PATH registration, and silent auto-updates.
 ; ============================================================================
 
 #define MyAppName      "KRAM Archiver"
-#define MyAppVersion   "1.0.0"
+#define MyAppVersion   "1.0.1"
 #define MyAppPublisher "KRAM"
 #define MyAppURL       "https://github.com/bommerts/KRAM"
 #define MyAppExeName   "kramgui.exe"

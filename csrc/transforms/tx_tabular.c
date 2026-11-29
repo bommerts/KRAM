@@ -92,11 +92,11 @@ static bool parse_scaled_i64(const uint8_t *s, size_t n, int dec, bool trim_mode
             if (!trim_mode && fdigits != dec) return false;
             if (trim_mode && fdigits > 1 && s[len - 1] == '0') return false;
             if (trim_mode && fdigits == 1 && s[len - 1] == '0') {
-                /* Wait: in JSON `16.0` vs `16` — accept `16.0` ONLY if trim keeps `.0`! */
+                /* Wait: in JSON `16.0` vs `16` - accept `16.0` ONLY if trim keeps `.0`! */
             }
         } else {
             if (!trim_mode) return false;
-            /* No dot in trim_mode — reject if format always emits dot! We verify below! */
+            /* No dot in trim_mode - reject if format always emits dot! We verify below! */
             return false;
         }
         for (int k = fdigits; k < dec; k++) fpart *= 10;
@@ -362,7 +362,7 @@ static bool encode_columns(const str_slice_t *cells, size_t nrows, size_t ncols,
             }
         }
 
-        /* 5. Check COL_DICT_U8 (<= 64 unique values — beats numeric on status codes/enums/symbols/volumes!) */
+        /* 5. Check COL_DICT_U8 (<= 64 unique values - beats numeric on status codes/enums/symbols/volumes!) */
         {
             str_slice_t dict[128];
             int ndict = 0;

@@ -134,6 +134,41 @@ static HWND make_btn(HWND parent, int id, const wchar_t *txt, int x, int y, int 
 }
 
 bool gui_browse_folder(HWND owner, const wchar_t *title, char *out_dir, size_t out_cap) {
+    static const CLSID k_clsid_file_open_dlg = {
+        0xDC1C5A9Cu, 0xE88Au, 0x4DDEu, { 0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7 }
+    };
+    static const IID k_iid_file_open_dlg = {
+        0xD57C7288u, 0xD4ADu, 0x4768u, { 0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60 }
+    };
+
+    IFileOpenDialog *pfd = NULL;
+    HRESULT hr = CoCreateInstance(&k_clsid_file_open_dlg, NULL, CLSCTX_INPROC_SERVER,
+                                  &k_iid_file_open_dlg, (void **)&pfd);
+    if (SUCCEEDED(hr) && pfd) {
+        DWORD opts = 0;
+        if (SUCCEEDED(pfd->lpVtbl->GetOptions(pfd, &opts))) {
+            pfd->lpVtbl->SetOptions(pfd, opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+        }
+        if (title && title[0]) {
+            pfd->lpVtbl->SetTitle(pfd, title);
+        }
+        bool ok = false;
+        if (SUCCEEDED(pfd->lpVtbl->Show(pfd, owner))) {
+            IShellItem *psi = NULL;
+            if (SUCCEEDED(pfd->lpVtbl->GetResult(pfd, &psi)) && psi) {
+                PWSTR wpath = NULL;
+                if (SUCCEEDED(psi->lpVtbl->GetDisplayName(psi, SIGDN_FILESYSPATH, &wpath)) && wpath) {
+                    gui_w2a(wpath, out_dir, (int)out_cap);
+                    CoTaskMemFree(wpath);
+                    ok = true;
+                }
+                psi->lpVtbl->Release(psi);
+            }
+        }
+        pfd->lpVtbl->Release(pfd);
+        return ok;
+    }
+
     BROWSEINFOW bi;
     memset(&bi, 0, sizeof(bi));
     bi.hwndOwner = owner;
@@ -198,11 +233,11 @@ static const wchar_t *pack_advisor_text(kram_arc_fmt_t fmt, kram_mode_t mode) {
         if (mode == MODE_FAST)     return L"KRAM Fast: Semantic transforms + FastCDC dedup + Zstd. Ultra-fast (200-800 MB/s), still beats ZIP & LZMA2 on structured/office data.";
         if (mode == MODE_BALANCED) return L"KRAM Balanced: Full domain transforms + adaptive Zstd/LZMA2/rANS. Best daily speed-to-size ratio with 100% BLAKE3 verification.";
         if (mode == MODE_MAX)      return L"KRAM Max: Maximum CPU density (up to 60-68% smaller than LZMA2-9 on office, CSV, logs, XML & media), 100% BLAKE3 verified.";
-        return L"KRAM Neural GPU: Direct CUDA Qwen2.5 LLM + FP8/BF16 Tensor Cores + on-GPU rANS — up to 67-72% smaller than LZMA2-9 on text & source code.";
+        return L"KRAM Neural GPU: Direct CUDA Qwen2.5 LLM + FP8/BF16 Tensor Cores + on-GPU rANS - up to 67-72% smaller than LZMA2-9 on text & source code.";
     }
     if (fmt == ARC_FMT_ZIP) return L"ZIP / ZIP64: Universal compatibility (Windows, macOS, Linux, browsers). Parallel zlib Deflate + CRC32.";
     if (fmt == ARC_FMT_RAR) return L"RAR5: Standard RAR 5.0 LZSS + Canonical Huffman with LRU distance cache. Interoperable with WinRAR, 7-Zip & libarchive.";
-    return L"ARJ: Classic ARJ format — Method 4 Fastest LZSS (Fast) or Method 1 26 KB LZSS + Block Huffman (Balanced/Max) with full CRC32.";
+    return L"ARJ: Classic ARJ format - Method 4 Fastest LZSS (Fast) or Method 1 26 KB LZSS + Block Huffman (Balanced/Max) with full CRC32.";
 }
 
 static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -342,7 +377,7 @@ static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 ofn.nFilterIndex = (DWORD)st->cfg->fmt;
                 ofn.lpstrFile = fbuf;
                 ofn.nMaxFile = MAX_PATH * 2;
-                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+                ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
                 if (GetSaveFileNameW(&ofn)) {
                     SetWindowTextW(st->h_path, fbuf);
                     char tmp[MAX_PATH * 2];
@@ -403,7 +438,7 @@ bool gui_show_pack_dialog(HWND owner, const char **in_paths, size_t n_paths, gui
     RECT wr = { 0, 0, gui_dpi(560), gui_dpi(456) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramPackDlg", L"KRAM — Add to Archive",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramPackDlg", L"KRAM - Add to Archive",
                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
                                 wr.right - wr.left, wr.bottom - wr.top,
                                 owner, NULL, g_hinst, &st);
@@ -550,7 +585,7 @@ bool gui_show_extract_dialog(HWND owner, const char *archive_path, gui_extract_c
     RECT wr = { 0, 0, gui_dpi(520), gui_dpi(276) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramExtractDlg", L"KRAM — Extract Files",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramExtractDlg", L"KRAM - Extract Files",
                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
                                 wr.right - wr.left, wr.bottom - wr.top,
                                 owner, NULL, g_hinst, &st);
@@ -677,7 +712,7 @@ static LRESULT CALLBACK conv_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 ofn.lpstrFilter = L"KRAM (*.kram;*.krm)\0*.kram;*.krm\0ZIP (*.zip)\0*.zip\0RAR5 (*.rar)\0*.rar\0ARJ (*.arj)\0*.arj\0";
                 ofn.lpstrFile = fbuf;
                 ofn.nMaxFile = MAX_PATH * 2;
-                ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+                ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
                 if (GetSaveFileNameW(&ofn)) SetWindowTextW(st->h_path, fbuf);
             } else if (id == ID_CONV_OK) {
                 wchar_t wo[MAX_PATH * 2];
@@ -714,7 +749,7 @@ bool gui_show_convert_dialog(HWND owner, const char *archive_path, gui_convert_c
     RECT wr = { 0, 0, gui_dpi(520), gui_dpi(328) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramConvertDlg", L"KRAM — Convert Archive",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramConvertDlg", L"KRAM - Convert Archive",
                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
                                 wr.right - wr.left, wr.bottom - wr.top,
                                 owner, NULL, g_hinst, &st);
@@ -764,7 +799,7 @@ static DWORD WINAPI prog_worker_thread(LPVOID arg) {
         if (t->ok) {
             double r_mb = (double)us.total_raw_bytes / 1048576.0;
             snprintf(t->summary, sizeof(t->summary),
-                     "Extracted %zu/%zu file(s) (%.2f MB) in %.2fs (%.1f MB/s) — 100%% Checksum Verified",
+                     "Extracted %zu/%zu file(s) (%.2f MB) in %.2fs (%.1f MB/s) - 100%% Checksum Verified",
                      us.verified_ok, us.file_count, r_mb, us.elapsed_sec,
                      us.elapsed_sec > 0 ? r_mb / us.elapsed_sec : 0.0);
         } else {
@@ -909,7 +944,7 @@ static LRESULT CALLBACK prog_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             wchar_t msgbuf[512];
             if (!st->finished) {
                 double el = kram_now_sec() - st->start_sec;
-                swprintf(msgbuf, 512, L"Running multi-threaded C engine...  Elapsed: %.1fs", el);
+                swprintf(msgbuf, 512, L"Running multi-threaded compression engine...  Elapsed: %.1fs", el);
             } else {
                 gui_a2w(st->task->summary, msgbuf, 512);
             }
@@ -1136,7 +1171,7 @@ void gui_show_preview_dialog(HWND owner, const char *title, const uint8_t *data,
     wchar_t wt[320], wname[256], wsz[64];
     gui_a2w(title, wname, 256);
     gui_format_size(len, wsz, 64);
-    swprintf(wt, 320, L"KRAM Quick View — %s (%s)", wname, wsz);
+    swprintf(wt, 320, L"KRAM Quick View - %s (%s)", wname, wsz);
     HWND hwnd = CreateWindowExW(0, L"KramPreviewDlg", wt,
                                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                                 gui_dpi(800), gui_dpi(560),
@@ -1309,7 +1344,7 @@ void gui_show_info_dialog(HWND owner, const char *archive_path, const kram_arc_l
     RECT wr = { 0, 0, gui_dpi(560), gui_dpi(460) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramInfoDlg", L"KRAM — Archive Information",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramInfoDlg", L"KRAM - Archive Information",
                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
                                 wr.right - wr.left, wr.bottom - wr.top,
                                 owner, NULL, g_hinst, &st);
@@ -1573,7 +1608,7 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             swprintf(desc, 512,
                 L"\u2022 Right-click files or folders -> KRAM > Add to archive..., %s, .zip, .rar, .arj\n"
                 L"\u2022 Right-click .kram / .krm / .zip / .rar / .arj -> Open, Extract, Test, Shrink to %s\n"
-                L"\u2022 Registers per-user (Win11 Sparse Package + HKCU) — no Admin elevation needed.\n"
+                L"\u2022 Registers per-user (Win11 Sparse Package + HKCU) - no Admin elevation needed.\n"
                 L"\u2022 Click \"Remove Context Menus\" below to cleanly unregister Explorer right-click entries.",
                 gui_kram_ext_w(), gui_kram_ext_w());
             DrawTextW(hdc, desc, -1, &cr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
@@ -1680,8 +1715,8 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 bool on = (id == ID_SET_UPD_ON);
                 gui_pref_save_auto_update(on);
                 wcscpy(st->status_msg, on
-                    ? L"Auto-update enabled — KRAM will detect & install new GitHub releases automatically."
-                    : L"Auto-update disabled — use 'Check for Updates' to check manually.");
+                    ? L"Auto-update enabled: KRAM will detect & install new GitHub releases automatically."
+                    : L"Auto-update disabled: use 'Check for Updates' to check manually.");
                 st->status_kind = SET_STATUS_INFO;
                 settings_sync_shell_ui(hwnd, st);
             } else if (id == ID_SET_UPD_CHECK) {
@@ -1771,7 +1806,7 @@ void gui_show_settings_dialog(HWND owner, void (*on_theme_changed)(HWND main_hwn
     RECT wr = { 0, 0, gui_dpi(580), gui_dpi(574) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramSettingsDlg", L"KRAM — Settings",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramSettingsDlg", L"KRAM - Settings",
                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
                                 wr.right - wr.left, wr.bottom - wr.top,
                                 owner, NULL, g_hinst, &st);
@@ -1813,13 +1848,13 @@ static LRESULT CALLBACK abt_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             RECT r1 = { gui_dpi(88), gui_dpi(22), gui_dpi(430), gui_dpi(48) };
             wchar_t wver[32], whead[96];
             gui_a2w(KRAM_APP_VERSION, wver, 32);
-            swprintf(whead, 96, L"KRAM v%s — Pure C Multi-Format Archiver", wver);
+            swprintf(whead, 96, L"KRAM v%s - Multi-Format Archiver", wver);
             DrawTextW(hdc, whead, -1, &r1, DT_LEFT | DT_SINGLELINE);
 
             SelectObject(hdc, g_theme.font_ui);
             SetTextColor(hdc, g_theme.text_secondary);
             RECT r2 = { gui_dpi(88), gui_dpi(50), gui_dpi(430), gui_dpi(70) };
-            DrawTextW(hdc, L"100% Pure C17 • Zero Runtime Dependencies • Bit-Exact Lossless", -1, &r2, DT_LEFT | DT_SINGLELINE);
+            DrawTextW(hdc, L"Zero Runtime Dependencies \u2022 Bit-Exact Lossless", -1, &r2, DT_LEFT | DT_SINGLELINE);
 
             RECT card = { gui_dpi(20), gui_dpi(88), gui_dpi(430), gui_dpi(200) };
             gui_fill_round_rect(hdc, &card, gui_dpi(8), g_theme.bg_elevated, g_theme.border);
@@ -1875,4 +1910,225 @@ void gui_show_about_dialog(HWND owner) {
                                 owner, NULL, g_hinst, &st);
     center_window(hwnd, owner);
     run_modal_loop(hwnd, owner, &st.done);
+}
+
+/* ============================================================================
+ * 9. Themed Message Box Popup (Respects Dark / Light / System Theme)
+ * ============================================================================ */
+enum { ID_MB_PRIMARY = 1801, ID_MB_SECONDARY = 1802 };
+
+typedef struct {
+    const wchar_t *text;
+    UINT flags;
+    int  result;
+    int  text_x;
+    int  text_y;
+    int  text_w;
+    int  text_h;
+    int  btn_y;
+    bool done;
+} msgbox_state_t;
+
+static LRESULT CALLBACK msgbox_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    msgbox_state_t *st = (msgbox_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            st = (msgbox_state_t *)((CREATESTRUCTW *)lp)->lpCreateParams;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+            gui_theme_apply_window(hwnd);
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_hicon_big);
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
+
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            int bw = gui_dpi(88);
+            int bh = gui_dpi(32);
+            int pad = gui_dpi(18);
+            UINT btn_type = st->flags & 0x0Fu;
+
+            if (btn_type == MB_YESNO || btn_type == MB_OKCANCEL) {
+                const wchar_t *p_lbl = (btn_type == MB_YESNO) ? L"Yes" : L"OK";
+                const wchar_t *s_lbl = (btn_type == MB_YESNO) ? L"No"  : L"Cancel";
+                HWND hs = CreateWindowExW(0, L"BUTTON", s_lbl,
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                          cr.right - pad - bw, st->btn_y, bw, bh,
+                                          hwnd, (HMENU)(INT_PTR)ID_MB_SECONDARY, g_hinst, NULL);
+                SendMessageW(hs, WM_SETFONT, (WPARAM)g_theme.font_ui, TRUE);
+                HWND hp = CreateWindowExW(0, L"BUTTON", p_lbl,
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                          cr.right - pad - bw * 2 - gui_dpi(8), st->btn_y, bw, bh,
+                                          hwnd, (HMENU)(INT_PTR)ID_MB_PRIMARY, g_hinst, NULL);
+                SendMessageW(hp, WM_SETFONT, (WPARAM)g_theme.font_ui_bold, TRUE);
+                SetFocus(hp);
+            } else {
+                HWND hp = CreateWindowExW(0, L"BUTTON", L"OK",
+                                          WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                          cr.right - pad - bw, st->btn_y, bw, bh,
+                                          hwnd, (HMENU)(INT_PTR)ID_MB_PRIMARY, g_hinst, NULL);
+                SendMessageW(hp, WM_SETFONT, (WPARAM)g_theme.font_ui_bold, TRUE);
+                SetFocus(hp);
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND: {
+            RECT rc; GetClientRect(hwnd, &rc);
+            FillRect((HDC)wp, &rc, g_theme.br_window);
+            return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+
+            int div_y = st->btn_y - gui_dpi(12);
+            RECT foot = { 0, div_y, rc.right, rc.bottom };
+            FillRect(hdc, &foot, g_theme.br_surface);
+            HPEN pen = CreatePen(PS_SOLID, 1, g_theme.border);
+            HGDIOBJ op = SelectObject(hdc, pen);
+            MoveToEx(hdc, 0, div_y, NULL);
+            LineTo(hdc, rc.right, div_y);
+            SelectObject(hdc, op);
+            DeleteObject(pen);
+
+            UINT icon_type = st->flags & 0xF0u;
+            int icon_id = VICON_INFO;
+            COLORREF icon_col = g_theme.accent;
+            if (icon_type == MB_ICONERROR) {
+                icon_id = VICON_ERROR_CIRCLE;
+                icon_col = g_theme.danger;
+            } else if (icon_type == MB_ICONWARNING) {
+                icon_id = VICON_INFO;
+                icon_col = g_theme.warning;
+            } else if (icon_type == MB_ICONINFORMATION) {
+                icon_id = VICON_INFO;
+                icon_col = g_theme.accent;
+            }
+            gui_draw_vector_icon(hdc, gui_dpi(34), gui_dpi(34), gui_dpi(28), icon_id, icon_col);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, g_theme.text_primary);
+            HGDIOBJ of = SelectObject(hdc, g_theme.font_ui);
+            RECT tr = { st->text_x, st->text_y, st->text_x + st->text_w, st->text_y + st->text_h + gui_dpi(6) };
+            DrawTextW(hdc, st->text ? st->text : L"", -1, &tr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(hdc, of);
+
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
+            HDC hdc = dis->hDC;
+            RECT rc = dis->rcItem;
+            bool is_primary = (dis->CtlID == ID_MB_PRIMARY);
+            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+            COLORREF bg = is_primary ? g_theme.accent : (pressed ? g_theme.bg_selected : g_theme.bg_elevated);
+            COLORREF fg = is_primary ? g_theme.accent_text : g_theme.text_primary;
+            COLORREF brd = is_primary ? bg : ((dis->itemState & ODS_FOCUS) ? g_theme.accent : g_theme.border_strong);
+            FillRect(hdc, &rc, g_theme.br_surface);
+            gui_fill_round_rect(hdc, &rc, gui_dpi(6), bg, brd);
+            wchar_t txt[64];
+            GetWindowTextW(dis->hwndItem, txt, 64);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, fg);
+            HGDIOBJ of = SelectObject(hdc, is_primary ? g_theme.font_ui_bold : g_theme.font_ui);
+            DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, of);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            UINT btn_type = st->flags & 0x0Fu;
+            if (id == ID_MB_PRIMARY || id == IDOK) {
+                st->result = (btn_type == MB_YESNO) ? IDYES : IDOK;
+                st->done = true;
+            } else if (id == ID_MB_SECONDARY || id == IDCANCEL) {
+                st->result = (btn_type == MB_YESNO) ? IDNO : IDCANCEL;
+                st->done = true;
+            }
+            return 0;
+        }
+        case WM_CLOSE: {
+            UINT btn_type = st->flags & 0x0Fu;
+            st->result = (btn_type == MB_YESNO) ? IDNO : ((btn_type == MB_OKCANCEL) ? IDCANCEL : IDOK);
+            st->done = true;
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int gui_msgbox(HWND owner, const wchar_t *text, const wchar_t *title, UINT flags) {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = msgbox_dlg_proc;
+        wc.hInstance = g_hinst;
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.lpszClassName = L"KramMsgBoxDlg";
+        RegisterClassW(&wc);
+        reg = true;
+    }
+
+    msgbox_state_t st;
+    memset(&st, 0, sizeof(st));
+    st.text = text ? text : L"";
+    st.flags = flags;
+    st.result = IDOK;
+
+    int client_w = gui_dpi(440);
+    st.text_x = gui_dpi(60);
+    st.text_y = gui_dpi(20);
+    st.text_w = client_w - st.text_x - gui_dpi(22);
+
+    HDC hdc = GetDC(NULL);
+    HGDIOBJ of = SelectObject(hdc, g_theme.font_ui);
+    RECT calc = { 0, 0, st.text_w, 0 };
+    DrawTextW(hdc, st.text, -1, &calc, DT_CALCRECT | DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(hdc, of);
+    ReleaseDC(NULL, hdc);
+
+    st.text_h = calc.bottom - calc.top;
+    if (st.text_h < gui_dpi(34)) st.text_h = gui_dpi(34);
+    int body_bot = st.text_y + st.text_h + gui_dpi(22);
+    st.btn_y = body_bot + gui_dpi(12);
+    int client_h = st.btn_y + gui_dpi(32) + gui_dpi(14);
+
+    RECT wr = { 0, 0, client_w, client_h };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramMsgBoxDlg",
+                                (title && title[0]) ? title : L"KRAM",
+                                style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                wr.right - wr.left, wr.bottom - wr.top,
+                                owner, NULL, g_hinst, &st);
+    center_window(hwnd, owner);
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_ESCAPE) {
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                continue;
+            }
+            if (msg.wParam == VK_RETURN) {
+                HWND hf = GetFocus();
+                int cid = hf ? GetDlgCtrlID(hf) : ID_MB_PRIMARY;
+                if (cid != ID_MB_PRIMARY && cid != ID_MB_SECONDARY) cid = ID_MB_PRIMARY;
+                SendMessageW(hwnd, WM_COMMAND, (WPARAM)cid, 0);
+                continue;
+            }
+        }
+        if (!IsDialogMessageW(hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    return st.result;
 }

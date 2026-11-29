@@ -90,7 +90,7 @@ static inline void jpg_br_fill(jpg_br_t *r) {
             if (r->pos < r->len && r->data[r->pos] == 0x00) {
                 r->pos++; /* stuffed FF 00 -> literal 0xFF */
             } else {
-                /* Hit actual JPEG marker (e.g. RSTn or EOI) — rewind before FF! */
+                /* Hit actual JPEG marker (e.g. RSTn or EOI) - rewind before FF! */
                 r->pos--;
                 r->hit_marker = true;
                 r->marker_byte = (r->pos + 1 < r->len) ? r->data[r->pos + 1] : 0;

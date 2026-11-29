@@ -32,5 +32,5 @@ echo Compiling Windows x64 Installer via Inno Setup...
 "%ISCC%" /Q "packaging\windows\kram.iss"
 if errorlevel 1 exit /b 1
 
-echo BUILT dist\KRAM-Setup-1.0.0-x64.exe OK!
+echo BUILT dist\KRAM-Setup-1.0.1-x64.exe OK!
 endlocal

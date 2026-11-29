@@ -23,7 +23,7 @@
 #include "kram.h"
 
 /* ============================================================================
- * Theme System (System / Light / Dark) — Applied to EVERY Window & Dialog
+ * Theme System (System / Light / Dark) - Applied to EVERY Window & Dialog
  * ============================================================================ */
 typedef enum {
     GUI_THEME_SYSTEM = 0,
@@ -282,6 +282,7 @@ void gui_show_preview_dialog(HWND owner, const char *title, const uint8_t *data,
 void gui_show_info_dialog(HWND owner, const char *archive_path, const kram_arc_listing_t *lst);
 void gui_show_settings_dialog(HWND owner, void (*on_theme_changed)(HWND main_hwnd));
 void gui_show_about_dialog(HWND owner);
+int  gui_msgbox(HWND owner, const wchar_t *text, const wchar_t *title, UINT flags);
 
 /* Folder picker helper */
 bool gui_browse_folder(HWND owner, const wchar_t *title, char *out_dir, size_t out_cap);

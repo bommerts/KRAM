@@ -8,7 +8,7 @@
  * ============================================================================ */
 
 static void print_usage(void) {
-    printf("KRAM v" KRAM_APP_VERSION " (100%% Pure C Lossless Archiver + Direct CUDA Neural Engine)\n"
+    printf("KRAM v" KRAM_APP_VERSION " (Lossless Multi-Format Archiver + Direct CUDA Neural Engine)\n"
            "Formats: .kram / .krm (KRAM), .zip (ZIP/ZIP64), .rar (RAR5/RAR4), .arj (ARJ)\n\n"
            "Usage:\n"
            "  kram pack <input> <output.kram|.krm|.zip|.rar|.arj> [--format kram|krm|zip|rar|arj] [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]\n"

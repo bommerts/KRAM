@@ -321,7 +321,7 @@ int kram_run_bench(const char *corpus_dir, const char *modes_csv, const char *ne
     /* Write bench/results_c.json */
     FILE *fp = fopen("bench/results_c.json", "wb");
     if (fp) {
-        fprintf(fp, "{\n  \"engine\": \"KRAM v" KRAM_APP_VERSION " Pure C\",\n  \"neural_model\": \"%s\",\n  \"neural_fp8\": %s,\n  \"neural_ctx\": %d,\n  \"results\": [\n",
+        fprintf(fp, "{\n  \"engine\": \"KRAM v" KRAM_APP_VERSION "\",\n  \"neural_model\": \"%s\",\n  \"neural_fp8\": %s,\n  \"neural_ctx\": %d,\n  \"results\": [\n",
                 nopts.model_spec, nopts.use_fp8 ? "true" : "false", nopts.chunk_len);
         for (size_t i = 0; i < nt; i++) {
             const bench_row_t *r = &rows[i];

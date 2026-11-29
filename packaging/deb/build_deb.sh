@@ -46,11 +46,11 @@ Depends: libc6, zlib1g, libzstd1, liblzma5
 Provides: kram
 Maintainer: KRAM Contributors <noreply@github.com>
 Homepage: https://github.com/bommerts/KRAM
-Description: Pure C17 multi-format lossless archiver (.kram, .krm, .zip, .rar, .arj)
+Description: Multi-format lossless archiver (.kram, .krm, .zip, .rar, .arj)
  KRAM is a 100% bit-for-bit lossless compression format (.kram/.krm) and
- multi-format archiver written entirely in pure C17 with semantic domain
- transforms, FastCDC/BLAKE3 deduplication, Zstd, LZMA2, rANS, and optional
- CUDA neural compression, plus native ZIP/ZIP64, RAR5/RAR4, and ARJ support.
+ multi-format archiver with semantic domain transforms, FastCDC/BLAKE3
+ deduplication, Zstd, LZMA2, rANS, and optional CUDA neural compression,
+ plus native ZIP/ZIP64, RAR5/RAR4, and ARJ support.
 EOF
 
 cat > "$STAGE_DIR/DEBIAN/postinst" <<'EOF'

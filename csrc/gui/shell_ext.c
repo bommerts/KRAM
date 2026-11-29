@@ -1,5 +1,5 @@
 /* ============================================================================
- * KramShellExt.dll — 100% Pure C17 Windows 11 Modern Explorer Context Menu
+ * KramShellExt.dll - Windows 11 Modern Explorer Context Menu
  * Implements COM IClassFactory, IExplorerCommand, and IEnumExplorerCommand!
  *
  * Appears directly in Windows 11's TOP-LEVEL right-click menu (above "Show

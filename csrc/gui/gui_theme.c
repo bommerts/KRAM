@@ -13,16 +13,18 @@ HINSTANCE g_hinst = NULL;
 
 typedef HRESULT (WINAPI *pfn_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
 typedef HRESULT (WINAPI *pfn_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+typedef BOOL    (WINAPI *pfn_AllowDarkModeForWindow)(HWND, BOOL);
 typedef int     (WINAPI *pfn_SetPreferredAppMode)(int);
 typedef void    (WINAPI *pfn_FlushMenuThemes)(void);
 typedef UINT    (WINAPI *pfn_GetDpiForSystem)(void);
 
 static HMODULE s_dwmapi = NULL;
 static HMODULE s_uxtheme = NULL;
-static pfn_DwmSetWindowAttribute s_dwm_set_attr = NULL;
-static pfn_SetWindowTheme        s_set_win_theme = NULL;
-static pfn_SetPreferredAppMode   s_set_app_mode = NULL;
-static pfn_FlushMenuThemes       s_flush_menus = NULL;
+static pfn_DwmSetWindowAttribute  s_dwm_set_attr = NULL;
+static pfn_SetWindowTheme         s_set_win_theme = NULL;
+static pfn_AllowDarkModeForWindow s_allow_dark_win = NULL;
+static pfn_SetPreferredAppMode    s_set_app_mode = NULL;
+static pfn_FlushMenuThemes        s_flush_menus = NULL;
 
 int gui_dpi(int px) {
     int d = (g_theme.dpi > 0) ? g_theme.dpi : 96;
@@ -176,9 +178,10 @@ void gui_theme_init(void) {
     }
     s_uxtheme = LoadLibraryW(L"uxtheme.dll");
     if (s_uxtheme) {
-        s_set_win_theme = (pfn_SetWindowTheme)GetProcAddress(s_uxtheme, "SetWindowTheme");
-        s_set_app_mode  = (pfn_SetPreferredAppMode)GetProcAddress(s_uxtheme, MAKEINTRESOURCEA(135));
-        s_flush_menus   = (pfn_FlushMenuThemes)GetProcAddress(s_uxtheme, MAKEINTRESOURCEA(136));
+        s_set_win_theme  = (pfn_SetWindowTheme)GetProcAddress(s_uxtheme, "SetWindowTheme");
+        s_allow_dark_win = (pfn_AllowDarkModeForWindow)GetProcAddress(s_uxtheme, MAKEINTRESOURCEA(133));
+        s_set_app_mode   = (pfn_SetPreferredAppMode)GetProcAddress(s_uxtheme, MAKEINTRESOURCEA(135));
+        s_flush_menus    = (pfn_FlushMenuThemes)GetProcAddress(s_uxtheme, MAKEINTRESOURCEA(136));
     }
 
     int dpi = 96;
@@ -289,29 +292,50 @@ void gui_theme_apply_mode(gui_theme_mode_t mode, int dpi) {
 }
 
 void gui_theme_apply_window(HWND hwnd) {
-    if (!hwnd || !s_dwm_set_attr) return;
+    if (!hwnd) return;
     BOOL dark = g_theme.is_dark ? TRUE : FALSE;
-    /* Attr 20 (Win10 20H1+ / Win11) and fallback Attr 19 */
-    if (FAILED(s_dwm_set_attr(hwnd, 20, &dark, sizeof(dark)))) {
-        s_dwm_set_attr(hwnd, 19, &dark, sizeof(dark));
+    if (s_allow_dark_win) {
+        s_allow_dark_win(hwnd, dark);
     }
-    /* Windows 11 seamless caption, text & border colors */
-    COLORREF cap = g_theme.bg_surface;
-    COLORREF txt = g_theme.text_primary;
-    COLORREF brd = g_theme.border;
-    s_dwm_set_attr(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &cap, sizeof(cap));
-    s_dwm_set_attr(hwnd, 36 /* DWMWA_TEXT_COLOR */,    &txt, sizeof(txt));
-    s_dwm_set_attr(hwnd, 34 /* DWMWA_BORDER_COLOR */,  &brd, sizeof(brd));
+    if (s_dwm_set_attr) {
+        /* Attr 20 (Win10 20H1+ / Win11) and fallback Attr 19 */
+        if (FAILED(s_dwm_set_attr(hwnd, 20, &dark, sizeof(dark)))) {
+            s_dwm_set_attr(hwnd, 19, &dark, sizeof(dark));
+        }
+        /* Windows 11 seamless caption, text & border colors */
+        COLORREF cap = g_theme.bg_surface;
+        COLORREF txt = g_theme.text_primary;
+        COLORREF brd = g_theme.border;
+        s_dwm_set_attr(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &cap, sizeof(cap));
+        s_dwm_set_attr(hwnd, 36 /* DWMWA_TEXT_COLOR */,    &txt, sizeof(txt));
+        s_dwm_set_attr(hwnd, 34 /* DWMWA_BORDER_COLOR */,  &brd, sizeof(brd));
+    }
+    if (IsWindowVisible(hwnd)) {
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
 }
 
 void gui_theme_apply_control(HWND hwnd) {
-    if (!hwnd || !s_set_win_theme) return;
+    if (!hwnd) return;
+    BOOL dark = g_theme.is_dark ? TRUE : FALSE;
+    if (s_allow_dark_win) {
+        s_allow_dark_win(hwnd, dark);
+    }
+    if (!s_set_win_theme) return;
     wchar_t cls[64] = {0};
     GetClassNameW(hwnd, cls, 64);
     if (_wcsicmp(cls, L"ComboBox") == 0) {
-        s_set_win_theme(hwnd, g_theme.is_dark ? L"DarkMode_CFD" : L"Explorer", NULL);
+        s_set_win_theme(hwnd, dark ? L"DarkMode_CFD" : L"Explorer", NULL);
+        COMBOBOXINFO cbi;
+        memset(&cbi, 0, sizeof(cbi));
+        cbi.cbSize = sizeof(cbi);
+        if (GetComboBoxInfo(hwnd, &cbi) && cbi.hwndList) {
+            if (s_allow_dark_win) s_allow_dark_win(cbi.hwndList, dark);
+            s_set_win_theme(cbi.hwndList, dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+        }
     } else {
-        s_set_win_theme(hwnd, g_theme.is_dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+        s_set_win_theme(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
     }
 }
 

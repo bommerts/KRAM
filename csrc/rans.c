@@ -8,7 +8,7 @@
  * - 4-way interleaved 32-bit rANS states (RANS_L = 1 << 23, byte renormalization)
  *   for instruction-level parallelism (~400-800 MB/s on Ryzen 9950X3D!).
  * - Order-0 (`rans_compress_o0`): optimal for IID residual / small-ID streams.
- * - Order-1 (`rans_compress_o1`): 256-context adaptive/static rANS — crushes
+ * - Order-1 (`rans_compress_o1`): 256-context adaptive/static rANS that crushes
  *   correlated columns, delta streams, and structured residuals!
  * - Bit-level Integer Magnitude-Bucket + Raw Extra Bits (`rans_encode_i64_col`):
  *   Encodes signed i64 arrays with ZERO byte-alignment waste!

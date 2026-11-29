@@ -414,7 +414,11 @@ static void update_address_bar(main_state_t *st) {
 
     wchar_t wtitle[320], wbase[200];
     gui_a2w(kram_get_basename(st->in_archive ? st->arc_path : st->cur_dir), wbase, 200);
-    swprintf(wtitle, 320, L"%s — KRAM Archiver", wbase[0] ? wbase : L"KRAM");
+    if (!wbase[0] || _wcsicmp(wbase, L"KRAM Archiver") == 0 || _wcsicmp(wbase, L"KRAM") == 0) {
+        wcscpy(wtitle, L"KRAM Archiver");
+    } else {
+        swprintf(wtitle, 320, L"%s - KRAM Archiver", wbase);
+    }
     SetWindowTextW(st->hwnd, wtitle);
 }
 
@@ -566,7 +570,7 @@ static void nav_open_dir(main_state_t *st, const char *dir, bool record_hist) {
 static void nav_open_archive(main_state_t *st, const char *arc_path, bool record_hist) {
     kram_arc_listing_t lst;
     if (!kram_arc_list(arc_path, &lst)) {
-        MessageBoxW(st->hwnd, L"Could not read archive (unsupported or corrupted).", L"KRAM", MB_ICONERROR);
+        gui_msgbox(st->hwnd, L"Could not read archive (unsupported or corrupted).", L"KRAM", MB_ICONERROR);
         return;
     }
     if (record_hist) push_history(st);
@@ -865,7 +869,7 @@ static void action_quick_view_selected(main_state_t *st) {
               kram_arc_extract_one(st->arc_path, r->full_path, &data) :
               kram_read_file(r->full_path, &data);
     if (!ok) {
-        MessageBoxW(st->hwnd, L"Unable to open file for preview.", L"KRAM", MB_ICONWARNING);
+        gui_msgbox(st->hwnd, L"Unable to open file for preview.", L"KRAM", MB_ICONWARNING);
         return;
     }
     gui_show_preview_dialog(st->hwnd, r->name, data.data, data.len);
@@ -1109,7 +1113,7 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
     SetTextColor(mem, g_theme.text_muted);
     wchar_t wver_b[32], brand_txt[128];
     gui_a2w(KRAM_APP_VERSION, wver_b, 32);
-    swprintf(brand_txt, 128, L"KRAM v%s Pure C  \u2022  .kram / .krm / .zip / .rar / .arj", wver_b);
+    swprintf(brand_txt, 128, L"KRAM v%s  \u2022  .kram / .krm / .zip / .rar / .arj", wver_b);
     SIZE bsz = {0};
     GetTextExtentPoint32W(mem, brand_txt, (int)wcslen(brand_txt), &bsz);
     RECT br = { cw - gui_dpi(340), 0, cw - gui_dpi(12), st->rc_menubar.bottom };
@@ -1311,7 +1315,7 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
                     gui_a2w(b->sclass, wsc, 24);
                     gui_a2w(b->codec, wcd, 16);
                     double p = b->raw_size ? (100.0 * (double)b->comp_size / (double)b->raw_size) : 0.0;
-                    swprintf(bl, 96, L"%s (%s) — %.1f%%", wsc, wcd, p);
+                    swprintf(bl, 96, L"%s (%s) - %.1f%%", wsc, wcd, p);
                     SetTextColor(mem, g_theme.text_secondary);
                     RECT lr = { x0, y, x1, y + gui_dpi(16) };
                     DrawTextW(mem, bl, -1, &lr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1705,7 +1709,7 @@ static void handle_command(main_state_t *st, int id) {
             ofn.lpstrFilter = L"All Supported Archives (*.kram;*.krm;*.zip;*.rar;*.arj)\0*.kram;*.krm;*.zip;*.rar;*.arj\0KRAM (*.kram;*.krm)\0*.kram;*.krm\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\0ARJ (*.arj)\0*.arj\0All Files (*.*)\0*.*\0";
             ofn.lpstrFile = fbuf;
             ofn.nMaxFile = MAX_PATH * 2;
-            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
             if (GetOpenFileNameW(&ofn)) {
                 char p[MAX_PATH * 2]; gui_w2a(fbuf, p, sizeof(p));
                 nav_open_archive(st, p, true);
@@ -1721,7 +1725,7 @@ static void handle_command(main_state_t *st, int id) {
             size_t n = collect_selected_disk_paths(st, paths, 256);
             if (n == 0) {
                 if (st->in_archive) {
-                    MessageBoxW(st->hwnd, L"Navigate to a disk folder (or drop files here) to create a new archive.", L"KRAM", MB_ICONINFORMATION);
+                    gui_msgbox(st->hwnd, L"Navigate to a disk folder (or drop files here) to create a new archive.", L"KRAM", MB_ICONINFORMATION);
                     break;
                 }
                 paths[0] = st->cur_dir;
@@ -1739,7 +1743,7 @@ static void handle_command(main_state_t *st, int id) {
         case IDM_EXTRACT_SUB: {
             char arc[MAX_PATH * 2];
             if (!get_active_archive_path(st, arc, sizeof(arc))) {
-                MessageBoxW(st->hwnd, L"Open or select a .kram, .krm, .zip, .rar, or .arj archive first.", L"KRAM", MB_ICONINFORMATION);
+                gui_msgbox(st->hwnd, L"Open or select a .kram, .krm, .zip, .rar, or .arj archive first.", L"KRAM", MB_ICONINFORMATION);
                 break;
             }
             int mk = (id == IDM_EXTRACT_HERE) ? 1 : (id == IDM_EXTRACT_SUB ? 2 : 0);
@@ -1750,7 +1754,7 @@ static void handle_command(main_state_t *st, int id) {
         case IDM_TEST_ARCHIVE: {
             char arc[MAX_PATH * 2];
             if (!get_active_archive_path(st, arc, sizeof(arc))) {
-                MessageBoxW(st->hwnd, L"Open or select an archive to verify.", L"KRAM", MB_ICONINFORMATION);
+                gui_msgbox(st->hwnd, L"Open or select an archive to verify.", L"KRAM", MB_ICONINFORMATION);
                 break;
             }
             action_verify_archive(st->hwnd, arc);
@@ -1762,7 +1766,7 @@ static void handle_command(main_state_t *st, int id) {
         case IDM_CONVERT_ARC: {
             char arc[MAX_PATH * 2];
             if (!get_active_archive_path(st, arc, sizeof(arc))) {
-                MessageBoxW(st->hwnd, L"Open or select an archive to convert.", L"KRAM", MB_ICONINFORMATION);
+                gui_msgbox(st->hwnd, L"Open or select an archive to convert.", L"KRAM", MB_ICONINFORMATION);
                 break;
             }
             action_convert_archive(st->hwnd, arc, false);
@@ -1772,7 +1776,7 @@ static void handle_command(main_state_t *st, int id) {
         case IDM_ARCHIVE_INFO: {
             char arc[MAX_PATH * 2];
             if (!get_active_archive_path(st, arc, sizeof(arc))) {
-                MessageBoxW(st->hwnd, L"Open or select an archive to inspect.", L"KRAM", MB_ICONINFORMATION);
+                gui_msgbox(st->hwnd, L"Open or select an archive to inspect.", L"KRAM", MB_ICONINFORMATION);
                 break;
             }
             if (st->in_archive && _stricmp(arc, st->arc_path) == 0) {
@@ -1824,9 +1828,9 @@ static void handle_command(main_state_t *st, int id) {
             if (ok) {
                 if (err[0]) {
                     wchar_t we[256]; gui_a2w(err, we, 256);
-                    MessageBoxW(st->hwnd, we, L"KRAM Settings", MB_ICONWARNING);
+                    gui_msgbox(st->hwnd, we, L"KRAM Settings", MB_ICONWARNING);
                 } else {
-                    MessageBoxW(st->hwnd,
+                    gui_msgbox(st->hwnd,
                                 L"KRAM Windows Explorer context menus & .kram/.krm file associations installed!\n\n"
                                 L"Right-click any file, folder, or archive (.kram/.krm/.zip/.rar/.arj) in Explorer.\n"
                                 L"(Installed for both the Windows 11 top-level menu and classic 'Show more options'.)",
@@ -1834,7 +1838,7 @@ static void handle_command(main_state_t *st, int id) {
                 }
             } else {
                 wchar_t we[256]; gui_a2w(err[0] ? err : "Failed to install Explorer context menus.", we, 256);
-                MessageBoxW(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
+                gui_msgbox(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
             }
             InvalidateRect(st->hwnd, NULL, TRUE);
             break;
@@ -1845,13 +1849,13 @@ static void handle_command(main_state_t *st, int id) {
             bool ok = gui_shell_unregister_ex(false, err, sizeof(err));
             SetCursor(prev_cur);
             if (ok) {
-                MessageBoxW(st->hwnd,
+                gui_msgbox(st->hwnd,
                             L"KRAM Windows Explorer context menus have been removed.\n\n"
                             L"(.kram / .krm file associations were kept; open Settings if you also want to remove them.)",
                             L"KRAM Settings", MB_ICONINFORMATION);
             } else {
                 wchar_t we[256]; gui_a2w(err[0] ? err : "Failed to remove Explorer context menus.", we, 256);
-                MessageBoxW(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
+                gui_msgbox(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
             }
             InvalidateRect(st->hwnd, NULL, TRUE);
             break;
@@ -2248,7 +2252,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
                     exit_code = 1;
                     if (!silent) {
                         wchar_t we[256]; gui_a2w(err[0] ? err : "Update installation failed.", we, 256);
-                        MessageBoxW(NULL, we, L"KRAM Updater", MB_ICONERROR);
+                        gui_msgbox(NULL, we, L"KRAM Updater", MB_ICONERROR);
                     }
                 }
             } else if (!silent) {
@@ -2262,7 +2266,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
                 } else {
                     swprintf(wmsg, 384, L"KRAM v%s is up to date.", wcur);
                 }
-                MessageBoxW(NULL, wmsg, L"KRAM Updater", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+                gui_msgbox(NULL, wmsg, L"KRAM Updater", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
             }
             LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return exit_code;
         }
@@ -2280,7 +2284,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
                 } else {
                     gui_a2w(err[0] ? err : "Failed to install Explorer context menus.", wmsg, 384);
                 }
-                MessageBoxW(NULL, wmsg, L"KRAM", ok ? (err[0] ? MB_ICONWARNING : MB_ICONINFORMATION) : MB_ICONERROR);
+                gui_msgbox(NULL, wmsg, L"KRAM", ok ? (err[0] ? MB_ICONWARNING : MB_ICONINFORMATION) : MB_ICONERROR);
             }
             LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return ok ? 0 : 1;
         }
@@ -2302,7 +2306,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
                 } else {
                     gui_a2w(err[0] ? err : "Failed to remove Explorer context menus.", wmsg, 384);
                 }
-                MessageBoxW(NULL, wmsg, L"KRAM", ok ? MB_ICONINFORMATION : MB_ICONERROR);
+                gui_msgbox(NULL, wmsg, L"KRAM", ok ? MB_ICONINFORMATION : MB_ICONERROR);
             }
             LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return ok ? 0 : 1;
         }
