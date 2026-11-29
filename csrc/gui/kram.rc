@@ -1,4 +1,13 @@
 #include <windows.h>
 
 1 ICON "kram.ico"
+2 ICON "icons\\kram_file.ico"
+3 ICON "icons\\cmd_add.ico"
+4 ICON "icons\\cmd_extract.ico"
+5 ICON "icons\\cmd_test.ico"
+6 ICON "icons\\cmd_convert.ico"
+7 ICON "icons\\fmt_zip.ico"
+8 ICON "icons\\fmt_rar.ico"
+9 ICON "icons\\fmt_arj.ico"
+
 1 24 "kram.manifest"

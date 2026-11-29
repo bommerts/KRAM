@@ -7,9 +7,9 @@
 
 gui_theme_t g_theme;
 gui_theme_mode_t g_theme_mode = GUI_THEME_SYSTEM;
+gui_default_ext_t g_default_ext = GUI_EXT_KRAM;
+bool g_auto_update = true;
 HINSTANCE g_hinst = NULL;
-HICON g_hicon_big = NULL;
-HICON g_hicon_small = NULL;
 
 typedef HRESULT (WINAPI *pfn_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
 typedef HRESULT (WINAPI *pfn_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
@@ -88,6 +88,65 @@ void gui_theme_save_pref(gui_theme_mode_t mode) {
     }
 }
 
+gui_default_ext_t gui_pref_load_default_ext(void) {
+    HKEY hkey = NULL;
+    wchar_t buf[32] = {0};
+    DWORD type = 0, cb = sizeof(buf) - sizeof(wchar_t);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\KRAM", 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+        LONG rc = RegQueryValueExW(hkey, L"DefaultExt", NULL, &type, (LPBYTE)buf, &cb);
+        RegCloseKey(hkey);
+        if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) {
+            if (_wcsicmp(buf, L"krm") == 0 || _wcsicmp(buf, L".krm") == 0) {
+                return GUI_EXT_KRM;
+            }
+        }
+    }
+    return GUI_EXT_KRAM;
+}
+
+void gui_pref_save_default_ext(gui_default_ext_t ext) {
+    g_default_ext = (ext == GUI_EXT_KRM) ? GUI_EXT_KRM : GUI_EXT_KRAM;
+    HKEY hkey = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\KRAM", 0, NULL, 0, KEY_WRITE, NULL, &hkey, NULL) == ERROR_SUCCESS) {
+        const wchar_t *val = (g_default_ext == GUI_EXT_KRM) ? L"krm" : L"kram";
+        DWORD bytes = (DWORD)((wcslen(val) + 1) * sizeof(wchar_t));
+        RegSetValueExW(hkey, L"DefaultExt", 0, REG_SZ, (const BYTE *)val, bytes);
+        RegCloseKey(hkey);
+    }
+}
+
+const char *gui_kram_ext_a(void) {
+    return (g_default_ext == GUI_EXT_KRM) ? ".krm" : ".kram";
+}
+
+const wchar_t *gui_kram_ext_w(void) {
+    return (g_default_ext == GUI_EXT_KRM) ? L".krm" : L".kram";
+}
+
+const char *gui_kram_ext_bare_a(void) {
+    return (g_default_ext == GUI_EXT_KRM) ? "krm" : "kram";
+}
+
+bool gui_pref_load_auto_update(void) {
+    HKEY hkey = NULL;
+    DWORD val = 1, sz = sizeof(val);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\KRAM", 0, KEY_READ, &hkey) == ERROR_SUCCESS) {
+        RegQueryValueExW(hkey, L"AutoUpdate", NULL, NULL, (LPBYTE)&val, &sz);
+        RegCloseKey(hkey);
+    }
+    return (val != 0);
+}
+
+void gui_pref_save_auto_update(bool enabled) {
+    g_auto_update = enabled;
+    HKEY hkey = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\KRAM", 0, NULL, 0, KEY_WRITE, NULL, &hkey, NULL) == ERROR_SUCCESS) {
+        DWORD val = enabled ? 1u : 0u;
+        RegSetValueExW(hkey, L"AutoUpdate", 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+        RegCloseKey(hkey);
+    }
+}
+
 const wchar_t *gui_theme_mode_label(gui_theme_mode_t mode) {
     switch (mode) {
         case GUI_THEME_LIGHT: return L"Light";
@@ -129,11 +188,15 @@ void gui_theme_init(void) {
         if (fn) dpi = (int)fn();
     }
 
+    gui_icons_init();
     g_theme_mode = gui_theme_load_pref();
+    g_default_ext = gui_pref_load_default_ext();
+    g_auto_update = gui_pref_load_auto_update();
     gui_theme_apply_mode(g_theme_mode, dpi);
 }
 
 void gui_theme_shutdown(void) {
+    gui_icons_shutdown();
     free_theme_gdi();
     if (s_uxtheme) { FreeLibrary(s_uxtheme); s_uxtheme = NULL; }
     if (s_dwmapi)  { FreeLibrary(s_dwmapi);  s_dwmapi = NULL; }
@@ -142,6 +205,7 @@ void gui_theme_shutdown(void) {
 void gui_theme_apply_mode(gui_theme_mode_t mode, int dpi) {
     g_theme_mode = mode;
     if (dpi <= 0) dpi = (g_theme.dpi > 0) ? g_theme.dpi : 96;
+    gui_icons_clear_cache();
     free_theme_gdi();
     g_theme.dpi = dpi;
 
@@ -252,17 +316,18 @@ void gui_theme_apply_control(HWND hwnd) {
 }
 
 /* ============================================================================
- * Modern Rounded GDI Primitives & Vector Icons
+ * Modern Antialiased Rounded Primitives & Buttons
  * ============================================================================ */
 void gui_fill_round_rect(HDC hdc, const RECT *rc, int rad, COLORREF fill, COLORREF border) {
-    HBRUSH br = CreateSolidBrush(fill);
+    if (gui_gdip_fill_round_rect(hdc, rc, (float)rad, fill, border)) return;
+    HBRUSH br = (fill == CLR_NONE) ? (HBRUSH)GetStockObject(NULL_BRUSH) : CreateSolidBrush(fill);
     HPEN pen = (border == CLR_NONE) ? (HPEN)GetStockObject(NULL_PEN) : CreatePen(PS_SOLID, 1, border);
     HGDIOBJ old_b = SelectObject(hdc, br);
     HGDIOBJ old_p = SelectObject(hdc, pen);
     RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, rad * 2, rad * 2);
     SelectObject(hdc, old_b);
     SelectObject(hdc, old_p);
-    DeleteObject(br);
+    if (fill != CLR_NONE) DeleteObject(br);
     if (border != CLR_NONE) DeleteObject(pen);
 }
 
@@ -311,147 +376,35 @@ void gui_draw_button(const DRAWITEMSTRUCT *dis, bool is_primary, bool is_hovered
     SelectObject(hdc, old_f);
 }
 
-void gui_draw_vector_icon(HDC hdc, int cx, int cy, int sz, int icon_id, COLORREF col) {
-    int r = sz / 2;
-    int lw = (sz >= 18) ? 2 : 1;
-    HPEN pen = CreatePen(PS_SOLID, lw, col);
-    HBRUSH br = CreateSolidBrush(col);
-    HGDIOBJ op = SelectObject(hdc, pen);
-    HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+void gui_draw_danger_button(const DRAWITEMSTRUCT *dis, bool is_hovered) {
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
 
-    switch (icon_id) {
-        case VICON_ADD: {
-            RoundRect(hdc, cx - r, cy - r, cx + r, cy + r, 4, 4);
-            MoveToEx(hdc, cx - r / 2, cy, NULL); LineTo(hdc, cx + r / 2 + 1, cy);
-            MoveToEx(hdc, cx, cy - r / 2, NULL); LineTo(hdc, cx, cy + r / 2 + 1);
-            break;
-        }
-        case VICON_EXTRACT: {
-            /* Tray + up arrow */
-            MoveToEx(hdc, cx - r, cy + 1, NULL); LineTo(hdc, cx - r, cy + r);
-            LineTo(hdc, cx + r, cy + r); LineTo(hdc, cx + r, cy + 1);
-            MoveToEx(hdc, cx, cy + r - 3, NULL); LineTo(hdc, cx, cy - r + 1);
-            MoveToEx(hdc, cx - r / 2, cy - r / 3, NULL); LineTo(hdc, cx, cy - r);
-            LineTo(hdc, cx + r / 2, cy - r / 3);
-            break;
-        }
-        case VICON_TEST: {
-            /* Shield with checkmark */
-            POINT pts[5] = {
-                {cx, cy - r}, {cx + r, cy - r / 2}, {cx + r - 1, cy + r / 3},
-                {cx, cy + r}, {cx - r + 1, cy + r / 3}
-            };
-            POINT poly[6] = { pts[0], pts[1], pts[2], pts[3], pts[4], {cx - r, cy - r / 2} };
-            Polygon(hdc, poly, 6);
-            MoveToEx(hdc, cx - r / 2 + 1, cy, NULL);
-            LineTo(hdc, cx - 1, cy + r / 2 - 1);
-            LineTo(hdc, cx + r / 2, cy - r / 3);
-            break;
-        }
-        case VICON_VIEW: {
-            /* Eye outline + pupil */
-            Ellipse(hdc, cx - r, cy - r / 2 - 1, cx + r, cy + r / 2 + 1);
-            SelectObject(hdc, br);
-            Ellipse(hdc, cx - r / 3, cy - r / 3, cx + r / 3 + 1, cy + r / 3 + 1);
-            break;
-        }
-        case VICON_CONVERT: {
-            /* Dual horizontal arrows */
-            MoveToEx(hdc, cx - r + 1, cy - r / 3, NULL); LineTo(hdc, cx + r - 1, cy - r / 3);
-            MoveToEx(hdc, cx + r / 3, cy - r + 2, NULL); LineTo(hdc, cx + r - 1, cy - r / 3);
-            LineTo(hdc, cx + r / 3, cy + 1);
-            MoveToEx(hdc, cx + r - 1, cy + r / 3, NULL); LineTo(hdc, cx - r + 1, cy + r / 3);
-            MoveToEx(hdc, cx - r / 3, cy - 1, NULL); LineTo(hdc, cx - r + 1, cy + r / 3);
-            LineTo(hdc, cx - r / 3, cy + r - 2);
-            break;
-        }
-        case VICON_INFO: {
-            Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
-            MoveToEx(hdc, cx, cy - 1, NULL); LineTo(hdc, cx, cy + r / 2 + 1);
-            SelectObject(hdc, br);
-            Ellipse(hdc, cx - 1, cy - r / 2 - 1, cx + 2, cy - r / 2 + 2);
-            break;
-        }
-        case VICON_INSPECTOR: {
-            RoundRect(hdc, cx - r, cy - r + 1, cx + r, cy + r - 1, 3, 3);
-            MoveToEx(hdc, cx + r / 4, cy - r + 1, NULL); LineTo(hdc, cx + r / 4, cy + r - 1);
-            break;
-        }
-        case VICON_SHELL: {
-            /* Context menu card */
-            RoundRect(hdc, cx - r + 1, cy - r, cx + r - 1, cy + r, 3, 3);
-            MoveToEx(hdc, cx - r / 2, cy - r / 3, NULL); LineTo(hdc, cx + r / 2, cy - r / 3);
-            MoveToEx(hdc, cx - r / 2, cy, NULL); LineTo(hdc, cx + r / 2, cy);
-            MoveToEx(hdc, cx - r / 2, cy + r / 3, NULL); LineTo(hdc, cx + r / 4, cy + r / 3);
-            break;
-        }
-        case VICON_THEME: {
-            /* Half sun / half moon circle */
-            Ellipse(hdc, cx - r + 1, cy - r + 1, cx + r - 1, cy + r - 1);
-            SelectObject(hdc, br);
-            Pie(hdc, cx - r + 1, cy - r + 1, cx + r - 1, cy + r - 1, cx, cy - r, cx, cy + r);
-            break;
-        }
-        case VICON_BACK: {
-            MoveToEx(hdc, cx + r - 2, cy, NULL); LineTo(hdc, cx - r + 2, cy);
-            MoveToEx(hdc, cx - 1, cy - r / 2, NULL); LineTo(hdc, cx - r + 2, cy);
-            LineTo(hdc, cx - 1, cy + r / 2);
-            break;
-        }
-        case VICON_UP: {
-            MoveToEx(hdc, cx, cy + r - 2, NULL); LineTo(hdc, cx, cy - r + 2);
-            MoveToEx(hdc, cx - r / 2, cy - 1, NULL); LineTo(hdc, cx, cy - r + 2);
-            LineTo(hdc, cx + r / 2, cy - 1);
-            break;
-        }
-        case VICON_HOME: {
-            MoveToEx(hdc, cx - r, cy, NULL); LineTo(hdc, cx, cy - r + 1); LineTo(hdc, cx + r, cy);
-            Rectangle(hdc, cx - r + 3, cy, cx + r - 3, cy + r - 1);
-            break;
-        }
-        case VICON_FOLDER: {
-            SelectObject(hdc, br);
-            POINT pts[6] = {
-                {cx - r, cy - r + 2}, {cx - 2, cy - r + 2}, {cx, cy - r + 5},
-                {cx + r, cy - r + 5}, {cx + r, cy + r - 1}, {cx - r, cy + r - 1}
-            };
-            Polygon(hdc, pts, 6);
-            break;
-        }
-        case VICON_ARCHIVE: {
-            SelectObject(hdc, br);
-            RoundRect(hdc, cx - r, cy - r + 1, cx + r, cy + r - 1, 4, 4);
-            HPEN wpen = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-            SelectObject(hdc, wpen);
-            MoveToEx(hdc, cx - r + 2, cy, NULL); LineTo(hdc, cx + r - 2, cy);
-            MoveToEx(hdc, cx, cy - r + 2, NULL); LineTo(hdc, cx, cy + r - 2);
-            SelectObject(hdc, pen);
-            DeleteObject(wpen);
-            break;
-        }
-        case VICON_FILE: {
-            POINT pts[5] = {
-                {cx - r + 2, cy - r}, {cx + r - 5, cy - r}, {cx + r - 2, cy - r + 4},
-                {cx + r - 2, cy + r}, {cx - r + 2, cy + r}
-            };
-            Polygon(hdc, pts, 5);
-            break;
-        }
-        case VICON_DRIVE: {
-            RoundRect(hdc, cx - r, cy - r / 2 - 1, cx + r, cy + r / 2 + 2, 3, 3);
-            SelectObject(hdc, br);
-            Ellipse(hdc, cx + r - 5, cy, cx + r - 2, cy + 3);
-            break;
-        }
-        case VICON_SEARCH: {
-            Ellipse(hdc, cx - r + 1, cy - r + 1, cx + r / 2, cy + r / 2);
-            MoveToEx(hdc, cx + r / 3, cy + r / 3, NULL); LineTo(hdc, cx + r - 1, cy + r - 1);
-            break;
-        }
+    COLORREF bg, fg, brd;
+    if (disabled) {
+        bg = g_theme.bg_elevated;
+        fg = g_theme.text_muted;
+        brd = g_theme.border;
+    } else if (pressed || is_hovered) {
+        bg = g_theme.danger;
+        fg = RGB(255, 255, 255);
+        brd = g_theme.danger;
+    } else {
+        bg = g_theme.bg_elevated;
+        fg = g_theme.danger;
+        brd = g_theme.danger;
     }
 
-    SelectObject(hdc, op);
-    SelectObject(hdc, ob);
-    DeleteObject(pen);
-    DeleteObject(br);
+    FillRect(hdc, &rc, g_theme.br_window);
+    gui_fill_round_rect(hdc, &rc, gui_dpi(6), bg, brd);
+
+    wchar_t txt[128];
+    GetWindowTextW(dis->hwndItem, txt, 128);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, fg);
+    HGDIOBJ old_f = SelectObject(hdc, disabled ? g_theme.font_ui : g_theme.font_ui_bold);
+    DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, old_f);
 }

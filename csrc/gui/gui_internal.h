@@ -78,6 +78,38 @@ extern gui_theme_mode_t g_theme_mode;
 extern HINSTANCE g_hinst;
 extern HICON g_hicon_big;
 extern HICON g_hicon_small;
+extern HICON g_hicon_about;
+
+/* User preferences (persisted in HKCU\Software\KRAM) */
+typedef enum {
+    GUI_EXT_KRAM = 0, /* ".kram" (default) */
+    GUI_EXT_KRM  = 1  /* ".krm" */
+} gui_default_ext_t;
+
+extern gui_default_ext_t g_default_ext;
+extern bool g_auto_update;
+
+gui_default_ext_t gui_pref_load_default_ext(void);
+void gui_pref_save_default_ext(gui_default_ext_t ext);
+const char    *gui_kram_ext_a(void);       /* ".kram" or ".krm" */
+const wchar_t *gui_kram_ext_w(void);       /* L".kram" or L".krm" */
+const char    *gui_kram_ext_bare_a(void);  /* "kram" or "krm" */
+
+bool gui_pref_load_auto_update(void);
+void gui_pref_save_auto_update(bool enabled);
+
+/* Embedded EXE icon group indices (matches csrc/gui/kram.rc) */
+enum {
+    KRAM_ICO_APP     = 0,
+    KRAM_ICO_KRM     = 1,
+    KRAM_ICO_ADD     = 2,
+    KRAM_ICO_EXTRACT = 3,
+    KRAM_ICO_TEST    = 4,
+    KRAM_ICO_CONVERT = 5,
+    KRAM_ICO_ZIP     = 6,
+    KRAM_ICO_RAR     = 7,
+    KRAM_ICO_ARJ     = 8
+};
 
 /* Theme lifecycle & helpers (gui_theme.c) */
 void gui_theme_init(void);
@@ -91,11 +123,24 @@ void gui_theme_apply_control(HWND hwnd);
 const wchar_t *gui_theme_mode_label(gui_theme_mode_t mode);
 int  gui_dpi(int px);
 
+/* Antialiased GDI+ Vector Icon & Primitives Engine (gui_icons.c) */
+void gui_icons_init(void);
+void gui_icons_shutdown(void);
+void gui_icons_clear_cache(void);
+void gui_icons_load_app_icons(HINSTANCE hinst);
+void gui_icons_free_app_icons(void);
+bool gui_gdip_fill_round_rect(HDC hdc, const RECT *rc, float rad, COLORREF fill, COLORREF border);
+void gui_draw_vector_icon(HDC hdc, int cx, int cy, int sz, int icon_id, COLORREF col);
+void gui_draw_spinner(HDC hdc, int cx, int cy, int sz, float angle_deg, COLORREF col);
+HBITMAP gui_icon_create_menu_bitmap(int icon_id, int sz, COLORREF col);
+int  gui_icon_for_filename(const char *name, COLORREF *out_col);
+COLORREF gui_color_for_archive(const char *name);
+
 /* Drawing helpers (gui_theme.c) */
 void gui_fill_round_rect(HDC hdc, const RECT *rc, int rad, COLORREF fill, COLORREF border);
 void gui_draw_button(const DRAWITEMSTRUCT *dis, bool is_primary, bool is_hovered);
+void gui_draw_danger_button(const DRAWITEMSTRUCT *dis, bool is_hovered);
 void gui_draw_pill(HDC hdc, const RECT *rc, const wchar_t *text, COLORREF bg, COLORREF fg);
-void gui_draw_vector_icon(HDC hdc, int cx, int cy, int sz, int icon_id, COLORREF col);
 void gui_format_size(uint64_t bytes, wchar_t *out, size_t cap);
 void gui_a2w(const char *src, wchar_t *dst, int dst_cap);
 void gui_w2a(const wchar_t *src, char *dst, int dst_cap);
@@ -110,23 +155,76 @@ enum {
     VICON_INFO,
     VICON_INSPECTOR,
     VICON_SHELL,
+    VICON_SETTINGS,
     VICON_THEME,
+    VICON_THEME_LIGHT,
+    VICON_THEME_DARK,
     VICON_BACK,
     VICON_UP,
     VICON_HOME,
+    VICON_REFRESH,
     VICON_FOLDER,
+    VICON_FOLDER_UP,
+    VICON_DESKTOP,
+    VICON_DOCUMENTS,
+    VICON_DOWNLOADS,
+    VICON_WORKSPACE,
     VICON_FILE,
+    VICON_FILE_TEXT,
+    VICON_FILE_CODE,
+    VICON_FILE_IMAGE,
+    VICON_FILE_AUDIO,
+    VICON_FILE_BIN,
     VICON_ARCHIVE,
     VICON_DRIVE,
-    VICON_SEARCH
+    VICON_SEARCH,
+    VICON_CHECK,
+    VICON_CHECK_CIRCLE,
+    VICON_ERROR_CIRCLE,
+    VICON_CHEVRON_UP,
+    VICON_CHEVRON_DOWN,
+    VICON_KRAM_MARK
 };
 
 /* ============================================================================
- * Windows Explorer Right-Click Context Menu & .krm File Association (gui_shell.c)
+ * Windows Explorer Right-Click Context Menu & .kram/.krm File Association (gui_shell.c)
  * ============================================================================ */
+typedef struct {
+    bool modern_menu;   /* Windows 11 top-level IExplorerCommand sparse package */
+    bool classic_menu;  /* Classic HKCU cascading right-click menus */
+    bool krm_assoc;     /* .kram / .krm file associations (double-click opens in KRAM) */
+} gui_shell_status_t;
+
+void gui_shell_get_status(gui_shell_status_t *out);
 bool gui_shell_is_registered(void);
 bool gui_shell_register(char *err_buf, size_t err_cap);
+bool gui_shell_refresh_classic_menus(void);
 bool gui_shell_unregister(char *err_buf, size_t err_cap);
+bool gui_shell_unregister_ex(bool remove_krm_assoc, char *err_buf, size_t err_cap);
+
+/* ============================================================================
+ * GitHub Releases Auto-Updater (gui_updater.c)
+ * ============================================================================ */
+typedef struct {
+    bool     checked;
+    bool     update_available;
+    bool     has_installer_asset;
+    char     latest_tag[64];
+    char     latest_version[64];
+    char     asset_name[160];
+    char     download_url[512];
+    char     api_asset_url[512];
+    char     release_url[512];
+    uint64_t asset_size;
+    char     error[256];
+} gui_update_info_t;
+
+bool gui_updater_parse_semver(const char *ver, int out[3]);
+bool gui_updater_is_newer(const char *remote_ver, const char *local_ver);
+bool gui_updater_check(gui_update_info_t *out);
+bool gui_updater_download(const gui_update_info_t *info, wchar_t *out_installer_path, size_t out_cap,
+                          char *err_buf, size_t err_cap);
+bool gui_updater_launch_installer(const wchar_t *installer_path, char *err_buf, size_t err_cap);
 
 /* ============================================================================
  * Modal Dialogs & Threaded Progress Operations (gui_dialogs.c)

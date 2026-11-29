@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-kram-archive">
+    <comment>KRAM Compressed Archive</comment>
+    <magic priority="60">
+      <match type="string" offset="0" value="KRAM\x02\x00"/>
+    </magic>
+    <glob pattern="*.kram"/>
+    <glob pattern="*.krm"/>
+  </mime-type>
+</mime-info>

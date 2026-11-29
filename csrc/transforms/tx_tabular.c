@@ -1,5 +1,4 @@
 #include "kram.h"
-#include <intrin.h>
 
 /* ============================================================================
  * KRAM Pure C Smart Columnar Shredder for NDJSON, CSV/TSV & Server Logs
@@ -238,8 +237,7 @@ static uint64_t score_residuals(const int64_t *res, size_t n) {
     for (size_t i = 0; i < n; i++) {
         uint64_t z = zigzag_enc(res[i]);
         if (z == 0) { bits += 1; continue; }
-        unsigned long msb = 0;
-        _BitScanReverse64(&msb, z);
+        unsigned msb = kram_bsr64(z);
         bits += (uint64_t)msb + 2;
     }
     return bits;

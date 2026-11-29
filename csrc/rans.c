@@ -1,6 +1,5 @@
 #include "kram.h"
 #include <math.h>
-#include <intrin.h>
 
 /* ============================================================================
  * KRAM Pure C 64-bit Interleaved 4-Way rANS Entropy Coder (#3 Upgrade!)
@@ -383,8 +382,7 @@ static inline uint8_t u64_to_bucket(uint64_t z, uint64_t *extra, int *nbits) {
         *nbits = 0;
         return (uint8_t)z;
     }
-    unsigned long msb = 0;
-    _BitScanReverse64(&msb, z);
+    unsigned msb = kram_bsr64(z);
     /* msb >= 4; 2 sub-buckets per power of 2 for tighter entropy! */
     int eb = (int)msb - 1;
     uint64_t top2 = (z >> eb) & 3ULL; /* 2 or 3 */

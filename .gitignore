@@ -1,11 +1,13 @@
 # Build artifacts
 *.exe
+!dist/KRAM-Setup-*.exe
 *.dll
 *.exp
 *.obj
 *.lib
 *.pdb
 *.ilk
+/kram
 obj/
 vendor/obj/
 vendor/lib/
@@ -16,6 +18,7 @@ cuda_rt/
 # Generated benchmark corpus & scratch archives
 bench/corpus/
 bench/out*/
+*.kram
 *.krm
 *.cram
 *.zip

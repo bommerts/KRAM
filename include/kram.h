@@ -8,13 +8,57 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#else
+#include <strings.h>
+#ifndef _stricmp
+#define _stricmp strcasecmp
+#endif
+#ifndef _strnicmp
+#define _strnicmp strncasecmp
+#endif
+#ifndef _strdup
+#define _strdup strdup
+#endif
+#ifndef MAX_PATH
+#define MAX_PATH 1024
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+#define KRAM_APP_VERSION_MAJOR 1
+#define KRAM_APP_VERSION_MINOR 0
+#define KRAM_APP_VERSION_PATCH 0
+#define KRAM_APP_VERSION       "1.0.0"
+#define KRAM_GITHUB_REPO       "bommerts/KRAM"
+
 #define KRAM_MAGIC "KRAM\x02\x00"
 #define KRAM_MAGIC_LEN 6
 #define KRAM_VERSION 3
+
+static inline unsigned kram_bsr32(uint32_t v) {
+#ifdef _MSC_VER
+    unsigned long idx = 0;
+    _BitScanReverse(&idx, (unsigned long)v);
+    return (unsigned)idx;
+#else
+    return (unsigned)(31 - __builtin_clz(v));
+#endif
+}
+
+static inline unsigned kram_bsr64(uint64_t v) {
+#ifdef _MSC_VER
+    unsigned long idx = 0;
+    _BitScanReverse64(&idx, v);
+    return (unsigned)idx;
+#else
+    return (unsigned)(63 - __builtin_clzll(v));
+#endif
+}
 
 /* ============================================================================
  * Dynamic Byte Buffer (kram_buf_t)
@@ -72,6 +116,7 @@ double kram_now_sec(void);
 void kram_blake3(const uint8_t *data, size_t len, uint8_t out[32]);
 bool kram_read_file(const char *path, kram_buf_t *out);
 bool kram_write_file(const char *path, const uint8_t *data, size_t len);
+bool kram_mkdir(const char *path);
 bool kram_mkdirs_for_file(const char *filepath);
 int kram_cpu_count(void);
 

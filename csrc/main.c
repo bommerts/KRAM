@@ -1,21 +1,26 @@
 #include "kram.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 /* ============================================================================
- * KRAM Pure C Command-Line Interface (.krm, .zip, .rar, .arj)
+ * KRAM Pure C Command-Line Interface (.kram, .krm, .zip, .rar, .arj)
  * ============================================================================ */
 
 static void print_usage(void) {
-    printf("KRAM v6 (100%% Pure C Lossless Archiver + Direct CUDA Neural Engine)\n"
-           "Formats: .krm (KRAM), .zip (ZIP/ZIP64), .rar (RAR5/RAR4), .arj (ARJ)\n\n"
+    printf("KRAM v" KRAM_APP_VERSION " (100%% Pure C Lossless Archiver + Direct CUDA Neural Engine)\n"
+           "Formats: .kram / .krm (KRAM), .zip (ZIP/ZIP64), .rar (RAR5/RAR4), .arj (ARJ)\n\n"
            "Usage:\n"
-           "  kram pack <input> <output.krm|.zip|.rar|.arj> [--format krm|zip|rar|arj] [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]\n"
+           "  kram pack <input> <output.kram|.krm|.zip|.rar|.arj> [--format kram|krm|zip|rar|arj] [--mode fast|balanced|max|neural] [--model Qwen/Qwen2.5-0.5B|1.5B|3B] [--fp8|--bf16] [--ctx 512|1024]\n"
            "  kram unpack <archive> <output_dir>\n"
            "  kram verify <archive>\n"
            "  kram info <archive>   (alias: list)\n"
-           "  kram convert <in_archive> <out_archive> [--format krm|zip|rar|arj] [--mode ...]\n"
+           "  kram convert <in_archive> <out_archive> [--format kram|krm|zip|rar|arj] [--mode ...]\n"
+#ifdef _WIN32
            "  kram gui [folder_or_archive]       (launches kramgui.exe desktop app)\n"
-           "  kram bench [corpus_dir] [--modes fast,balanced,max,neural] [--model ...] [--fp8|--bf16] [--ctx 512|1024]\n");
+#endif
+           "  kram bench [corpus_dir] [--modes fast,balanced,max,neural] [--model ...] [--fp8|--bf16] [--ctx 512|1024]\n"
+           "  kram --version\n");
 }
 
 static kram_mode_t parse_mode(const char *s) {
@@ -66,7 +71,13 @@ int main(int argc, char **argv) {
     }
 
     int rc = 0;
-    if (strcmp(cmd, "pack") == 0) {
+    if (strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0 || strcmp(cmd, "version") == 0) {
+        printf("kram %s\n", KRAM_APP_VERSION);
+        return 0;
+    } else if (strcmp(cmd, "--help") == 0 || strcmp(cmd, "-h") == 0 || strcmp(cmd, "help") == 0) {
+        print_usage();
+        return 0;
+    } else if (strcmp(cmd, "pack") == 0) {
         if (npos < 2) { print_usage(); return 1; }
         rc = kram_arc_pack(pos[0], pos[1], fmt, mode, &nopts, NULL, false) ? 0 : 1;
     } else if (strcmp(cmd, "unpack") == 0 || strcmp(cmd, "extract") == 0) {
@@ -82,6 +93,7 @@ int main(int argc, char **argv) {
         if (npos < 2) { print_usage(); return 1; }
         rc = kram_arc_convert(pos[0], pos[1], fmt, mode, &nopts) ? 0 : 1;
     } else if (strcmp(cmd, "gui") == 0) {
+#ifdef _WIN32
         char exe_dir[MAX_PATH * 2] = {0}, gui_exe[MAX_PATH * 2] = {0}, args[MAX_PATH * 2] = {0};
         GetModuleFileNameA(NULL, exe_dir, sizeof(exe_dir));
         char *sl = strrchr(exe_dir, '\\');
@@ -100,8 +112,12 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Error: could not launch %s\n", gui_exe);
             rc = 1;
         }
+#else
+        fprintf(stderr, "Desktop GUI is currently Windows-only; use CLI subcommands (pack, unpack, verify, info, convert).\n");
+        rc = 1;
+#endif
     } else if (strcmp(cmd, "bench") == 0) {
-        const char *corpus = (npos >= 1) ? pos[0] : "bench\\corpus";
+        const char *corpus = (npos >= 1) ? pos[0] : "bench/corpus";
         rc = kram_run_bench(corpus, modes_csv, nopts.model_spec, nopts.use_fp8, nopts.chunk_len);
     } else {
         print_usage();

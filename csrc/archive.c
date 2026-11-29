@@ -1,5 +1,7 @@
 #include "kram.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 /* ============================================================================
  * KRAM Pure C Archive Orchestrator (Pack, Unpack, Verify, Info)
@@ -431,9 +433,8 @@ static void par_unpack_files(size_t i, void *arg) {
     }
     if (ctx->out_dir) {
         char full[MAX_PATH * 2];
-        snprintf(full, sizeof(full), "%s/%s", ctx->out_dir, fe->path);
-        for (char *p = full; *p; p++) if (*p == '/') *p = '\\';
-        if (!kram_write_file(full, ctx->decoded[i].data, ctx->decoded[i].len)) {
+        if (!kram_safe_out_path(ctx->out_dir, fe->path, full, sizeof(full)) ||
+            !kram_write_file(full, ctx->decoded[i].data, ctx->decoded[i].len)) {
             ctx->ok_flags[i] = false;
             return;
         }

@@ -1,5 +1,4 @@
 #include "kram.h"
-#include <intrin.h>
 
 /* ============================================================================
  * KRAM Pure C 100% Bit-Exact Baseline JPEG (SOF0) DCT-Domain rANS Re-coder
@@ -175,8 +174,7 @@ static inline void jpg_bw_align(jpg_bw_t *w, uint8_t pad_bits) {
 static inline int jpg_val_bits(int v, uint32_t *out_bits) {
     if (v == 0) { *out_bits = 0; return 0; }
     int av = v < 0 ? -v : v;
-    unsigned long msb = 0;
-    _BitScanReverse(&msb, (unsigned long)av);
+    unsigned msb = kram_bsr32((uint32_t)av);
     int s = (int)msb + 1;
     *out_bits = (v > 0) ? (uint32_t)v : (uint32_t)(v + ((1 << s) - 1));
     return s;
@@ -355,8 +353,7 @@ static bool jpg_encode_scan(const jpg_hdr_t *hdr, const int16_t *blocks, size_t 
 /* Map |ac| -> small token (0..15 exact, 16..26 exp bucket) + raw extra bits */
 static inline uint8_t ac_mag_tok(int av, uint32_t *extra, int *nb) {
     if (av < 16) { *extra = 0; *nb = 0; return (uint8_t)av; }
-    unsigned long msb = 0;
-    _BitScanReverse(&msb, (unsigned long)av);
+    unsigned msb = kram_bsr32((uint32_t)av);
     *nb = (int)msb;
     *extra = (uint32_t)av & ((1u << msb) - 1u);
     return (uint8_t)(16 + (msb - 4));

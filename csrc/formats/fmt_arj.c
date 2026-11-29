@@ -1,5 +1,7 @@
 #include "kram.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 /* ============================================================================
  * Pure C ARJ Archive Reader & Writer (.arj)
@@ -932,7 +934,7 @@ static void par_arj_unpack(size_t i, void *arg) {
             char dst[MAX_PATH * 2];
             if (kram_safe_out_path(ctx->out_dir, e->name, dst, sizeof(dst))) {
                 kram_mkdirs_for_file(dst);
-                CreateDirectoryA(dst, NULL);
+                kram_mkdir(dst);
             }
         }
         ctx->ok_flags[i] = true;

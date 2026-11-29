@@ -1,0 +1,6 @@
+kram-archiver (1.0.0-1) unstable; urgency=medium
+
+  * Initial Debian release of KRAM v1.0.0 pure C17 multi-format archiver.
+  * Supports .kram, .krm, .zip, .rar (RAR5/RAR4), and .arj formats.
+
+ -- KRAM Contributors <noreply@github.com>  Sun, 29 Nov 2026 14:30:00 -0500

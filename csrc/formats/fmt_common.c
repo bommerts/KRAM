@@ -1,16 +1,22 @@
 #include "kram.h"
 #include "zlib.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <time.h>
 
 /* ============================================================================
  * KRAM Multi-Archive Common Utilities, Huffman Builder & Unified Dispatcher
- * Supports: .krm (KRAM), .zip (ZIP/ZIP64), .rar (RAR5/RAR4), .arj (ARJ)
+ * Supports: .kram / .krm (KRAM), .zip (ZIP/ZIP64), .rar (RAR5/RAR4), .arj (ARJ)
  * ============================================================================ */
 
 const char *arc_fmt_name(kram_arc_fmt_t fmt) {
     switch (fmt) {
-        case ARC_FMT_KRM: return "KRAM (.krm)";
+        case ARC_FMT_KRM: return "KRAM (.kram/.krm)";
         case ARC_FMT_ZIP: return "ZIP (.zip)";
         case ARC_FMT_RAR: return "RAR (.rar)";
         case ARC_FMT_ARJ: return "ARJ (.arj)";
@@ -74,6 +80,7 @@ uint32_t kram_crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
 /* ============================================================================
  * Shared Recursive Input Collector & Safe Extraction Path Builder
  * ============================================================================ */
+#ifdef _WIN32
 static uint32_t filetime_to_unix(const FILETIME *ft) {
     uint64_t t = ((uint64_t)ft->dwHighDateTime << 32) | ft->dwLowDateTime;
     if (t < 116444736000000000ULL) return 0;
@@ -86,12 +93,23 @@ static uint32_t filetime_to_dos(const FILETIME *ft) {
     if (FileTimeToLocalFileTime(ft, &lft) && FileTimeToDosDateTime(&lft, &fdate, &ftime)) {
         return ((uint32_t)fdate << 16) | (uint32_t)ftime;
     }
-    /* Default 2026-01-01 00:00:00 */
     return ((uint32_t)(((2026 - 1980) << 9) | (1 << 5) | 1) << 16);
 }
+#else
+static uint32_t unix_to_dos(time_t t) {
+    struct tm lt;
+    if (localtime_r(&t, &lt) && lt.tm_year >= 80) {
+        uint32_t yr = (uint32_t)(lt.tm_year - 80);
+        uint32_t fdate = (yr << 9) | ((uint32_t)(lt.tm_mon + 1) << 5) | (uint32_t)lt.tm_mday;
+        uint32_t ftime = ((uint32_t)lt.tm_hour << 11) | ((uint32_t)lt.tm_min << 5) | ((uint32_t)lt.tm_sec >> 1);
+        return (fdate << 16) | ftime;
+    }
+    return ((uint32_t)(((2026 - 1980) << 9) | (1 << 5) | 1) << 16);
+}
+#endif
 
-static void in_list_push(kram_in_list_t *fl, const char *rel, const char *full,
-                         uint64_t size, const FILETIME *ft) {
+static void in_list_push_ts(kram_in_list_t *fl, const char *rel, const char *full,
+                            uint64_t size, uint32_t mtime_unix, uint32_t dos_time) {
     if (fl->count == fl->cap) {
         fl->cap = fl->cap ? fl->cap * 2 : 64;
         fl->items = (kram_in_file_t *)realloc(fl->items, fl->cap * sizeof(kram_in_file_t));
@@ -100,8 +118,14 @@ static void in_list_push(kram_in_list_t *fl, const char *rel, const char *full,
     it->rel_path = _strdup(rel);
     it->full_path = _strdup(full);
     it->size = size;
-    it->mtime_unix = filetime_to_unix(ft);
-    it->dos_time = filetime_to_dos(ft);
+    it->mtime_unix = mtime_unix;
+    it->dos_time = dos_time;
+}
+
+#ifdef _WIN32
+static void in_list_push(kram_in_list_t *fl, const char *rel, const char *full,
+                         uint64_t size, const FILETIME *ft) {
+    in_list_push_ts(fl, rel, full, size, filetime_to_unix(ft), filetime_to_dos(ft));
 }
 
 static void collect_walk_rec(const char *root, const char *rel_prefix, kram_in_list_t *fl) {
@@ -135,6 +159,36 @@ static void collect_walk_rec(const char *root, const char *rel_prefix, kram_in_l
     } while (FindNextFileA(h, &ffd));
     FindClose(h);
 }
+#else
+static void collect_walk_rec(const char *root, const char *rel_prefix, kram_in_list_t *fl) {
+    char dir_path[MAX_PATH * 2];
+    if (rel_prefix[0]) snprintf(dir_path, sizeof(dir_path), "%s/%s", root, rel_prefix);
+    else snprintf(dir_path, sizeof(dir_path), "%s", root);
+
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char next_rel[MAX_PATH * 2];
+        if (rel_prefix[0]) snprintf(next_rel, sizeof(next_rel), "%s/%s", rel_prefix, ent->d_name);
+        else snprintf(next_rel, sizeof(next_rel), "%s", ent->d_name);
+
+        char full[MAX_PATH * 2];
+        snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            collect_walk_rec(root, next_rel, fl);
+        } else if (S_ISREG(st.st_mode)) {
+            in_list_push_ts(fl, next_rel, full, (uint64_t)st.st_size,
+                            (uint32_t)st.st_mtime, unix_to_dos(st.st_mtime));
+        }
+    }
+    closedir(d);
+}
+#endif
 
 static int cmp_in_file(const void *a, const void *b) {
     return strcmp(((const kram_in_file_t *)a)->rel_path, ((const kram_in_file_t *)b)->rel_path);
@@ -142,6 +196,7 @@ static int cmp_in_file(const void *a, const void *b) {
 
 bool kram_collect_inputs(const char *input_path, kram_in_list_t *out) {
     memset(out, 0, sizeof(*out));
+#ifdef _WIN32
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (!GetFileAttributesExA(input_path, GetFileExInfoStandard, &fad)) {
         fprintf(stderr, "Error: input path not found: %s\n", input_path);
@@ -154,6 +209,20 @@ bool kram_collect_inputs(const char *input_path, kram_in_list_t *out) {
         uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
         in_list_push(out, kram_get_basename(input_path), input_path, sz, &fad.ftLastWriteTime);
     }
+#else
+    struct stat st;
+    if (stat(input_path, &st) != 0) {
+        fprintf(stderr, "Error: input path not found: %s\n", input_path);
+        return false;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        collect_walk_rec(input_path, "", out);
+        if (out->count > 1) qsort(out->items, out->count, sizeof(kram_in_file_t), cmp_in_file);
+    } else {
+        in_list_push_ts(out, kram_get_basename(input_path), input_path, (uint64_t)st.st_size,
+                        (uint32_t)st.st_mtime, unix_to_dos(st.st_mtime));
+    }
+#endif
     if (out->count == 0) {
         fprintf(stderr, "Error: no files found in %s\n", input_path);
         return false;
@@ -166,30 +235,37 @@ bool kram_collect_inputs_multi(const char **input_paths, size_t n_paths, kram_in
     if (n_paths == 1) return kram_collect_inputs(input_paths[0], out);
     memset(out, 0, sizeof(*out));
     for (size_t i = 0; i < n_paths; i++) {
+        bool is_dir = false;
+        uint64_t sz = 0;
+        uint32_t mt = 0, dt = 0;
+#ifdef _WIN32
         WIN32_FILE_ATTRIBUTE_DATA fad;
         if (!GetFileAttributesExA(input_paths[i], GetFileExInfoStandard, &fad)) continue;
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+        mt = filetime_to_unix(&fad.ftLastWriteTime);
+        dt = filetime_to_dos(&fad.ftLastWriteTime);
+#else
+        struct stat st;
+        if (stat(input_paths[i], &st) != 0) continue;
+        is_dir = S_ISDIR(st.st_mode);
+        sz = (uint64_t)st.st_size;
+        mt = (uint32_t)st.st_mtime;
+        dt = unix_to_dos(st.st_mtime);
+#endif
+        if (is_dir) {
             const char *base = kram_get_basename(input_paths[i]);
             kram_in_list_t sub = {0};
             collect_walk_rec(input_paths[i], "", &sub);
             for (size_t j = 0; j < sub.count; j++) {
                 char pref[MAX_PATH * 2];
                 snprintf(pref, sizeof(pref), "%s/%s", base, sub.items[j].rel_path);
-                if (out->count == out->cap) {
-                    out->cap = out->cap ? out->cap * 2 : 64;
-                    out->items = (kram_in_file_t *)realloc(out->items, out->cap * sizeof(kram_in_file_t));
-                }
-                kram_in_file_t *it = &out->items[out->count++];
-                it->rel_path = _strdup(pref);
-                it->full_path = _strdup(sub.items[j].full_path);
-                it->size = sub.items[j].size;
-                it->mtime_unix = sub.items[j].mtime_unix;
-                it->dos_time = sub.items[j].dos_time;
+                in_list_push_ts(out, pref, sub.items[j].full_path, sub.items[j].size,
+                                sub.items[j].mtime_unix, sub.items[j].dos_time);
             }
             kram_in_list_free(&sub);
         } else {
-            uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
-            in_list_push(out, kram_get_basename(input_paths[i]), input_paths[i], sz, &fad.ftLastWriteTime);
+            in_list_push_ts(out, kram_get_basename(input_paths[i]), input_paths[i], sz, mt, dt);
         }
     }
     if (out->count > 1) qsort(out->items, out->count, sizeof(kram_in_file_t), cmp_in_file);
@@ -214,6 +290,11 @@ bool kram_safe_out_path(const char *out_dir, const char *entry_name, char *dst, 
     if (p[0] && p[1] == ':') p += 2;
     while (*p == '/' || *p == '\\') p++;
 
+#ifdef _WIN32
+    const char sep = '\\';
+#else
+    const char sep = '/';
+#endif
     char clean[MAX_PATH * 2];
     size_t clen = 0;
     while (*p && clen + 2 < sizeof(clean)) {
@@ -222,13 +303,13 @@ bool kram_safe_out_path(const char *out_dir, const char *entry_name, char *dst, 
             fprintf(stderr, "Error: unsafe path traversal in archive entry: %s\n", entry_name);
             return false;
         }
-        char c = (*p == '/') ? '\\' : *p;
+        char c = (*p == '/' || *p == '\\') ? sep : *p;
         clean[clen++] = c;
         p++;
     }
     clean[clen] = '\0';
     if (clen == 0) return false;
-    int n = snprintf(dst, dst_cap, "%s\\%s", out_dir, clean);
+    int n = snprintf(dst, dst_cap, "%s%c%s", out_dir, sep, clean);
     return (n > 0 && (size_t)n < dst_cap);
 }
 
@@ -533,6 +614,7 @@ bool kram_arc_pack_multi(const char **input_paths, size_t n_paths, const char *o
 }
 
 static void remove_dir_rec(const char *dir) {
+#ifdef _WIN32
     char pat[MAX_PATH * 2];
     snprintf(pat, sizeof(pat), "%s\\*", dir);
     WIN32_FIND_DATAA fd;
@@ -548,16 +630,39 @@ static void remove_dir_rec(const char *dir) {
         FindClose(h);
     }
     RemoveDirectoryA(dir);
+#else
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+            char sub[MAX_PATH * 2];
+            snprintf(sub, sizeof(sub), "%s/%s", dir, ent->d_name);
+            struct stat st;
+            if (lstat(sub, &st) == 0 && S_ISDIR(st.st_mode)) remove_dir_rec(sub);
+            else unlink(sub);
+        }
+        closedir(d);
+    }
+    rmdir(dir);
+#endif
 }
 
 bool kram_arc_convert(const char *in_archive, const char *out_archive, kram_arc_fmt_t out_fmt,
                       kram_mode_t mode, const kram_neural_opts_t *nopts) {
+    char tmp_dir[MAX_PATH * 2];
+#ifdef _WIN32
     char tmp_base[MAX_PATH];
     if (!GetTempPathA(sizeof(tmp_base), tmp_base)) strcpy(tmp_base, ".");
-    char tmp_dir[MAX_PATH * 2];
     snprintf(tmp_dir, sizeof(tmp_dir), "%skram_conv_%lu_%llu",
              tmp_base, (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
-    if (!CreateDirectoryA(tmp_dir, NULL)) {
+#else
+    const char *tmp_base = getenv("TMPDIR");
+    if (!tmp_base || !tmp_base[0]) tmp_base = "/tmp";
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s/kram_conv_%lu_%llu",
+             tmp_base, (unsigned long)getpid(), (unsigned long long)(kram_now_sec() * 1000000.0));
+#endif
+    if (!kram_mkdir(tmp_dir)) {
         fprintf(stderr, "Error: failed to create temp directory: %s\n", tmp_dir);
         return false;
     }

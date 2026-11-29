@@ -91,9 +91,26 @@ static bool has_ext_ci(const wchar_t *path, const wchar_t *ext) {
     return _wcsicmp(dot, ext) == 0;
 }
 
+static const wchar_t *get_preferred_kram_ext(void) {
+    HKEY hk = NULL;
+    wchar_t buf[32] = {0};
+    DWORD type = 0, cb = sizeof(buf) - sizeof(wchar_t);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\KRAM", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+        LONG rc = RegQueryValueExW(hk, L"DefaultExt", NULL, &type, (LPBYTE)buf, &cb);
+        RegCloseKey(hk);
+        if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) {
+            if (_wcsicmp(buf, L"krm") == 0 || _wcsicmp(buf, L".krm") == 0) {
+                return L".krm";
+            }
+        }
+    }
+    return L".kram";
+}
+
 static bool is_archive_path(const wchar_t *path) {
-    return has_ext_ci(path, L".krm") || has_ext_ci(path, L".zip") ||
-           has_ext_ci(path, L".rar") || has_ext_ci(path, L".arj");
+    return has_ext_ci(path, L".kram") || has_ext_ci(path, L".krm") ||
+           has_ext_ci(path, L".zip")  || has_ext_ci(path, L".rar") ||
+           has_ext_ci(path, L".arj");
 }
 
 static void extract_stem_for_selection(IShellItemArray *arr, wchar_t *out_stem, size_t cap,
@@ -117,7 +134,7 @@ static void extract_stem_for_selection(IShellItemArray *arr, wchar_t *out_stem, 
         if (cnt == 1) {
             if (!is_dir && is_archive_path(fpath)) {
                 *out_single_archive = true;
-                *out_is_krm = has_ext_ci(fpath, L".krm");
+                *out_is_krm = has_ext_ci(fpath, L".kram") || has_ext_ci(fpath, L".krm");
             }
             /* Use filename stem (or full folder name) */
             const wchar_t *base = wcsrchr(fpath, L'\\');
@@ -263,6 +280,7 @@ static HRESULT STDMETHODCALLTYPE Cmd_GetTitle(IExplorerCommand *This, IShellItem
     bool is_arc = false, is_krm = false;
     extract_stem_for_selection(psiItemArray, stem, 260, &is_arc, &is_krm);
 
+    const wchar_t *kext = get_preferred_kram_ext();
     wchar_t buf[384];
     switch (self->cmd_id) {
         case CMD_ROOT:           wcscpy(buf, L"KRAM"); break;
@@ -271,9 +289,9 @@ static HRESULT STDMETHODCALLTYPE Cmd_GetTitle(IExplorerCommand *This, IShellItem
         case CMD_EXTRACT_HERE:   wcscpy(buf, L"Extract Here"); break;
         case CMD_EXTRACT_FOLDER: swprintf(buf, 384, L"Extract to \"%s\\\"", stem); break;
         case CMD_TEST:           wcscpy(buf, L"Test archive"); break;
-        case CMD_CONVERT_KRM:    swprintf(buf, 384, L"Shrink to \"%s.krm\"", stem); break;
+        case CMD_CONVERT_KRM:    swprintf(buf, 384, L"Shrink to \"%s%s\"", stem, kext); break;
         case CMD_ADD_DIALOG:     wcscpy(buf, L"Add to archive..."); break;
-        case CMD_ADD_KRM:        swprintf(buf, 384, L"Add to \"%s.krm\"", stem); break;
+        case CMD_ADD_KRM:        swprintf(buf, 384, L"Add to \"%s%s\"", stem, kext); break;
         case CMD_ADD_ZIP:        swprintf(buf, 384, L"Add to \"%s.zip\"", stem); break;
         case CMD_ADD_RAR:        swprintf(buf, 384, L"Add to \"%s.rar\"", stem); break;
         case CMD_ADD_ARJ:        swprintf(buf, 384, L"Add to \"%s.arj\"", stem); break;
@@ -289,9 +307,26 @@ static HRESULT STDMETHODCALLTYPE Cmd_GetIcon(IExplorerCommand *This, IShellItemA
     *ppszIcon = NULL;
     if (self->cmd_id == CMD_SEP) return E_NOTIMPL;
 
+    int idx = 0; /* Embedded icon group index in kramgui.exe (matches kram.rc) */
+    switch (self->cmd_id) {
+        case CMD_ROOT:
+        case CMD_OPEN:           idx = 0; break; /* KRAM App Icon */
+        case CMD_ADD_KRM:        idx = 1; break; /* .krm Archive Icon */
+        case CMD_ADD_DIALOG:     idx = 2; break; /* Add to Archive */
+        case CMD_EXTRACT_DIALOG:
+        case CMD_EXTRACT_HERE:
+        case CMD_EXTRACT_FOLDER: idx = 3; break; /* Extract */
+        case CMD_TEST:           idx = 4; break; /* Test Integrity */
+        case CMD_CONVERT_KRM:    idx = 5; break; /* Convert / Shrink */
+        case CMD_ADD_ZIP:        idx = 6; break; /* .zip Format Icon */
+        case CMD_ADD_RAR:        idx = 7; break; /* .rar Format Icon */
+        case CMD_ADD_ARJ:        idx = 8; break; /* .arj Format Icon */
+        default:                 idx = 0; break;
+    }
+
     wchar_t exe[MAX_PATH * 2], icon[MAX_PATH * 2 + 16];
     get_kramgui_path(exe, MAX_PATH * 2);
-    swprintf(icon, MAX_PATH * 2 + 16, L"%s,0", exe);
+    swprintf(icon, MAX_PATH * 2 + 16, L"%s,%d", exe, idx);
     return SHStrDupW(icon, ppszIcon);
 }
 

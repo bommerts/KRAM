@@ -1,6 +1,8 @@
 #include "kram.h"
 #include "zlib.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 /* ============================================================================
  * Pure C ZIP / ZIP64 Archive Reader & Writer (.zip)
@@ -373,7 +375,7 @@ static void par_zip_unpack(size_t i, void *arg) {
             char dst[MAX_PATH * 2];
             if (kram_safe_out_path(ctx->out_dir, e->name, dst, sizeof(dst))) {
                 kram_mkdirs_for_file(dst);
-                CreateDirectoryA(dst, NULL);
+                kram_mkdir(dst);
             }
         }
         ctx->ok_flags[i] = true;

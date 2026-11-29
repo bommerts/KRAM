@@ -1,5 +1,7 @@
 #include "kram.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 /* ============================================================================
  * Pure C RAR5 & RAR4 Archive Reader + Standard RAR5 Writer (.rar)
@@ -1369,7 +1371,7 @@ bool rar_arc_unpack(const char *archive_path, const char *output_dir_or_null,
                 char dst[MAX_PATH * 2];
                 if (kram_safe_out_path(output_dir_or_null, e->name, dst, sizeof(dst))) {
                     kram_mkdirs_for_file(dst);
-                    CreateDirectoryA(dst, NULL);
+                    kram_mkdir(dst);
                 }
             }
             continue;

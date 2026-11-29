@@ -132,8 +132,10 @@ typedef struct {
     tb_btn_t tb_btns[9];
     int tb_count;
     int tb_hover;
-    RECT nav_rects[3]; /* Back, Up, Home */
+    RECT nav_rects[4]; /* Back, Up, Home, Refresh */
     int nav_hover;
+    RECT rc_addr_box;
+    RECT rc_filter_box;
     RECT insp_quick_rc[4]; /* Disk mode quick-pack pills (.krm/.zip/.rar/.arj) */
     int insp_quick_hover;
 
@@ -151,14 +153,52 @@ typedef struct {
     /* Cached preview payload for current selection */
     char preview_name[260];
     kram_buf_t preview_data;
+
+    /* Pending auto-update installer downloaded in background */
+    wchar_t pending_upd_installer[MAX_PATH * 2];
 } main_state_t;
+
+#define WM_KRAM_AUTO_UPDATE_READY (WM_APP + 30)
+
+typedef struct {
+    wchar_t version[64];
+    wchar_t installer_path[MAX_PATH * 2];
+} startup_upd_ready_t;
+
+static DWORD WINAPI startup_update_worker(LPVOID arg) {
+    HWND main_hwnd = (HWND)arg;
+    /* Brief delay so initial window paint & folder scan stay instant */
+    Sleep(1500);
+    if (!IsWindow(main_hwnd) || !g_auto_update) return 0;
+
+    gui_update_info_t info;
+    if (!gui_updater_check(&info) || !info.update_available || !info.has_installer_asset) {
+        return 0;
+    }
+
+    wchar_t inst_path[MAX_PATH * 2] = {0};
+    char err[256] = {0};
+    if (!gui_updater_download(&info, inst_path, MAX_PATH * 2, err, sizeof(err))) {
+        return 0;
+    }
+
+    startup_upd_ready_t *ev = (startup_upd_ready_t *)calloc(1, sizeof(startup_upd_ready_t));
+    if (!ev) return 0;
+    gui_a2w(info.latest_version, ev->version, 64);
+    wcsncpy(ev->installer_path, inst_path, MAX_PATH * 2 - 1);
+    if (!IsWindow(main_hwnd) || !PostMessageW(main_hwnd, WM_KRAM_AUTO_UPDATE_READY, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+    return 0;
+}
 
 static main_state_t *g_main = NULL;
 
 static bool is_supported_archive_ext(const char *path) {
     const char *e = kram_get_ext(path);
-    return (_stricmp(e, "krm") == 0 || _stricmp(e, "zip") == 0 ||
-            _stricmp(e, "rar") == 0 || _stricmp(e, "arj") == 0);
+    return (_stricmp(e, "kram") == 0 || _stricmp(e, "krm") == 0 ||
+            _stricmp(e, "zip") == 0  || _stricmp(e, "rar") == 0 ||
+            _stricmp(e, "arj") == 0);
 }
 
 static bool str_icontains(const char *hay, const char *needle) {
@@ -274,14 +314,14 @@ static void populate_sidebar(main_state_t *st) {
     char user[MAX_PATH];
     if (GetEnvironmentVariableA("USERPROFILE", user, MAX_PATH) > 0) {
         char p[MAX_PATH * 2];
-        snprintf(p, sizeof(p), "%s\\Desktop", user);   SB_ADD("Desktop", p, VICON_FOLDER, false, false);
-        snprintf(p, sizeof(p), "%s\\Documents", user); SB_ADD("Documents", p, VICON_FOLDER, false, false);
-        snprintf(p, sizeof(p), "%s\\Downloads", user); SB_ADD("Downloads", p, VICON_FOLDER, false, false);
+        snprintf(p, sizeof(p), "%s\\Desktop", user);   SB_ADD("Desktop", p, VICON_DESKTOP, false, false);
+        snprintf(p, sizeof(p), "%s\\Documents", user); SB_ADD("Documents", p, VICON_DOCUMENTS, false, false);
+        snprintf(p, sizeof(p), "%s\\Downloads", user); SB_ADD("Downloads", p, VICON_DOWNLOADS, false, false);
         SB_ADD("Home", user, VICON_HOME, false, false);
     }
     char cwd[MAX_PATH];
     if (GetCurrentDirectoryA(MAX_PATH, cwd) > 0) {
-        SB_ADD("Workspace", cwd, VICON_FOLDER, false, false);
+        SB_ADD("Workspace", cwd, VICON_WORKSPACE, false, false);
     }
 
     SB_ADD("DRIVES", "", 0, true, false);
@@ -472,7 +512,7 @@ static void reload_view(main_state_t *st) {
                     if (is_supported_archive_ext(fd.cFileName)) {
                         r.kind = ROW_ARCHIVE;
                         snprintf(r.type_str, sizeof(r.type_str), "%s",
-                                 _stricmp(ext, "krm") == 0 ? "KRAM" :
+                                 (_stricmp(ext, "kram") == 0 || _stricmp(ext, "krm") == 0) ? "KRAM" :
                                  _stricmp(ext, "zip") == 0 ? "ZIP" :
                                  _stricmp(ext, "rar") == 0 ? "RAR" : "ARJ");
                     } else {
@@ -495,6 +535,7 @@ static void reload_view(main_state_t *st) {
     update_address_bar(st);
     refresh_listview_ui(st);
     InvalidateRect(st->hwnd, &st->rc_sidebar, FALSE);
+    InvalidateRect(st->hwnd, &st->rc_nav, FALSE);
 }
 
 static void push_history(main_state_t *st) {
@@ -706,7 +747,7 @@ static void action_pack_paths(HWND owner, const char **paths, size_t n_paths, kr
 
     const char *ext = (cfg.fmt == ARC_FMT_ZIP) ? ".zip" :
                       (cfg.fmt == ARC_FMT_RAR) ? ".rar" :
-                      (cfg.fmt == ARC_FMT_ARJ) ? ".arj" : ".krm";
+                      (cfg.fmt == ARC_FMT_ARJ) ? ".arj" : gui_kram_ext_a();
     if (n_paths == 1) {
         char base[MAX_PATH * 2];
         snprintf(base, sizeof(base), "%s", paths[0]);
@@ -791,9 +832,10 @@ static void action_convert_archive(HWND owner, const char *arc_path, bool quick_
     memset(&cfg, 0, sizeof(cfg));
     cfg.fmt = ARC_FMT_KRM;
     cfg.mode = MODE_MAX;
-    snprintf(cfg.out_path, sizeof(cfg.out_path), "%s.krm", stem);
+    const char *kext = gui_kram_ext_a();
+    snprintf(cfg.out_path, sizeof(cfg.out_path), "%s%s", stem, kext);
     if (_stricmp(cfg.out_path, arc_path) == 0) {
-        snprintf(cfg.out_path, sizeof(cfg.out_path), "%s_converted.krm", stem);
+        snprintf(cfg.out_path, sizeof(cfg.out_path), "%s_converted%s", stem, kext);
     }
     if (!quick_krm && !gui_show_convert_dialog(owner, arc_path, &cfg)) return;
 
@@ -863,15 +905,19 @@ static LRESULT CALLBACK header_sub_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             hdi.cchTextMax = 64;
             Header_GetItem(hwnd, i, &hdi);
 
-            if (i == st->sort_col) {
-                wcscat(txt, st->sort_asc ? L" \u25B4" : L" \u25BE");
-                SetTextColor(mem, g_theme.accent);
-            } else {
-                SetTextColor(mem, g_theme.text_secondary);
-            }
-            RECT tr = { ir.left + gui_dpi(8), ir.top, ir.right - gui_dpi(6), ir.bottom };
-            UINT fmt = (i == 2 || i == 3) ? (DT_RIGHT | DT_VCENTER | DT_SINGLELINE) : (DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            bool is_sorted = (i == st->sort_col);
+            SetTextColor(mem, is_sorted ? g_theme.accent : g_theme.text_secondary);
+            bool right_align = (i == 2 || i == 3);
+            int pad_r = is_sorted ? gui_dpi(20) : gui_dpi(6);
+            RECT tr = { ir.left + gui_dpi(8), ir.top, ir.right - pad_r, ir.bottom };
+            UINT fmt = right_align ? (DT_RIGHT | DT_VCENTER | DT_SINGLELINE) : (DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             DrawTextW(mem, txt, -1, &tr, fmt | DT_END_ELLIPSIS);
+            if (is_sorted) {
+                int chev_x = ir.right - gui_dpi(12);
+                int chev_y = (ir.top + ir.bottom) / 2;
+                gui_draw_vector_icon(mem, chev_x, chev_y, gui_dpi(12),
+                                     st->sort_asc ? VICON_CHEVRON_UP : VICON_CHEVRON_DOWN, g_theme.accent);
+            }
 
             MoveToEx(mem, ir.right - 1, ir.top + gui_dpi(5), NULL);
             LineTo(mem, ir.right - 1, ir.bottom - gui_dpi(5));
@@ -970,20 +1016,26 @@ static void layout_main(main_state_t *st, int cw, int ch) {
         }
     }
 
-    /* Nav strip: Back, Up, Home, Address edit, Filter edit */
+    /* Nav strip: Back, Up, Home, Refresh, Address edit, Filter search box */
     int ny = st->rc_nav.top + gui_dpi(5);
     int nh = h_nav - gui_dpi(10);
     int nx = gui_dpi(10);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         SetRect(&st->nav_rects[i], nx, ny, nx + gui_dpi(30), ny + nh);
         nx += gui_dpi(34);
     }
     nx += gui_dpi(6);
-    int filt_w = gui_dpi(210);
+    int filt_w = gui_dpi(220);
     int addr_w = cw - nx - filt_w - gui_dpi(22);
     if (addr_w < gui_dpi(120)) addr_w = gui_dpi(120);
-    MoveWindow(st->h_addr, nx, ny + gui_dpi(2), addr_w, nh - gui_dpi(4), TRUE);
-    MoveWindow(st->h_filter, nx + addr_w + gui_dpi(12), ny + gui_dpi(2), filt_w, nh - gui_dpi(4), TRUE);
+    SetRect(&st->rc_addr_box, nx, ny, nx + addr_w, ny + nh);
+    int edit_h = gui_dpi(16);
+    int edit_y = ny + (nh - edit_h) / 2;
+    MoveWindow(st->h_addr, nx + gui_dpi(28), edit_y, addr_w - gui_dpi(34), edit_h, TRUE);
+
+    int fx = nx + addr_w + gui_dpi(10);
+    SetRect(&st->rc_filter_box, fx, ny, fx + filt_w, ny + nh);
+    MoveWindow(st->h_filter, fx + gui_dpi(26), edit_y, filt_w - gui_dpi(32), edit_h, TRUE);
 
     /* 3-Pane Body */
     int body_top = st->rc_nav.bottom;
@@ -1052,11 +1104,18 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
         RECT tr = st->menu_tabs[i].rc;
         DrawTextW(mem, st->menu_tabs[i].label, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    /* Right-side brand badge */
+    /* Right-side brand badge with mini KRAM emblem */
     SelectObject(mem, g_theme.font_ui_small);
     SetTextColor(mem, g_theme.text_muted);
-    RECT br = { cw - gui_dpi(280), 0, cw - gui_dpi(12), st->rc_menubar.bottom };
-    DrawTextW(mem, L"KRAM v6 Pure C  •  .krm / .zip / .rar / .arj", -1, &br, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    wchar_t wver_b[32], brand_txt[128];
+    gui_a2w(KRAM_APP_VERSION, wver_b, 32);
+    swprintf(brand_txt, 128, L"KRAM v%s Pure C  \u2022  .kram / .krm / .zip / .rar / .arj", wver_b);
+    SIZE bsz = {0};
+    GetTextExtentPoint32W(mem, brand_txt, (int)wcslen(brand_txt), &bsz);
+    RECT br = { cw - gui_dpi(340), 0, cw - gui_dpi(12), st->rc_menubar.bottom };
+    DrawTextW(mem, brand_txt, -1, &br, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    gui_draw_vector_icon(mem, cw - gui_dpi(12) - bsz.cx - gui_dpi(13), st->rc_menubar.bottom / 2,
+                         gui_dpi(16), VICON_KRAM_MARK, g_theme.accent);
     MoveToEx(mem, 0, st->rc_menubar.bottom - 1, NULL); LineTo(mem, cw, st->rc_menubar.bottom - 1);
 
     /* 2. Action Toolbar */
@@ -1070,20 +1129,36 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
                                 hov ? g_theme.bg_hover : g_theme.bg_elevated,
                                 active_toggle ? g_theme.accent : g_theme.border);
         }
+        int draw_icon = b->icon;
         COLORREF ic_col = g_theme.text_primary;
-        if (b->id == IDM_ADD_ARCHIVE) ic_col = g_theme.accent;
-        else if (b->id == IDM_EXTRACT_TO) ic_col = g_theme.success;
-        else if (b->id == IDM_TEST_ARCHIVE) ic_col = g_theme.info;
-        else if (b->id == IDM_CONVERT_ARC) ic_col = g_theme.badge_krm;
-        else if (b->id == IDM_SETTINGS_SHELL) ic_col = gui_shell_is_registered() ? g_theme.success : g_theme.warning;
+        if (b->id == IDM_ADD_ARCHIVE)           ic_col = g_theme.accent;
+        else if (b->id == IDM_EXTRACT_TO)       ic_col = g_theme.success;
+        else if (b->id == IDM_TEST_ARCHIVE)     ic_col = g_theme.info;
+        else if (b->id == IDM_QUICK_VIEW)       ic_col = g_theme.is_dark ? RGB(203, 213, 225) : RGB(51, 65, 85);
+        else if (b->id == IDM_CONVERT_ARC)      ic_col = g_theme.badge_krm;
+        else if (b->id == IDM_ARCHIVE_INFO)     ic_col = g_theme.is_dark ? RGB(148, 163, 184) : RGB(71, 85, 105);
+        else if (b->id == IDM_TOGGLE_INSPECTOR) ic_col = st->show_inspector ? g_theme.accent : g_theme.text_secondary;
+        else if (b->id == IDM_SETTINGS_SHELL)   ic_col = g_theme.accent;
+        else if (b->id == IDM_THEME_CYCLE) {
+            if (g_theme_mode == GUI_THEME_LIGHT) {
+                draw_icon = VICON_THEME_LIGHT;
+                ic_col = g_theme.warning;
+            } else if (g_theme_mode == GUI_THEME_DARK) {
+                draw_icon = VICON_THEME_DARK;
+                ic_col = g_theme.badge_krm;
+            } else {
+                draw_icon = VICON_THEME;
+                ic_col = g_theme.accent;
+            }
+        }
 
         int cx = (b->rc.left + b->rc.right) / 2;
         int cy = b->rc.top + gui_dpi(18);
-        gui_draw_vector_icon(mem, cx, cy, gui_dpi(18), b->icon, ic_col);
+        gui_draw_vector_icon(mem, cx, cy, gui_dpi(21), draw_icon, ic_col);
 
         SelectObject(mem, g_theme.font_ui_small);
         SetTextColor(mem, hov ? g_theme.text_primary : g_theme.text_secondary);
-        RECT lr = { b->rc.left, b->rc.top + gui_dpi(31), b->rc.right, b->rc.bottom - gui_dpi(2) };
+        RECT lr = { b->rc.left, b->rc.top + gui_dpi(32), b->rc.right, b->rc.bottom - gui_dpi(2) };
         if (b->id == IDM_THEME_CYCLE) {
             wchar_t tlbl[32];
             swprintf(tlbl, 32, L"Theme: %s", gui_theme_mode_label(g_theme_mode));
@@ -1094,17 +1169,29 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
     }
     MoveToEx(mem, 0, st->rc_toolbar.bottom - 1, NULL); LineTo(mem, cw, st->rc_toolbar.bottom - 1);
 
-    /* 3. Navigation Strip */
+    /* 3. Navigation Strip + Styled Search Filter Box */
     FillRect(mem, &st->rc_nav, g_theme.br_window);
-    const int nav_ic[3] = { VICON_BACK, VICON_UP, VICON_HOME };
-    for (int i = 0; i < 3; i++) {
+    const int nav_ic[4] = { VICON_BACK, VICON_UP, VICON_HOME, VICON_REFRESH };
+    for (int i = 0; i < 4; i++) {
         gui_fill_round_rect(mem, &st->nav_rects[i], gui_dpi(6),
                             (i == st->nav_hover) ? g_theme.bg_hover : g_theme.bg_elevated,
                             g_theme.border);
         int cx = (st->nav_rects[i].left + st->nav_rects[i].right) / 2;
         int cy = (st->nav_rects[i].top + st->nav_rects[i].bottom) / 2;
-        gui_draw_vector_icon(mem, cx, cy, gui_dpi(14), nav_ic[i], g_theme.text_primary);
+        gui_draw_vector_icon(mem, cx, cy, gui_dpi(15), nav_ic[i], g_theme.text_primary);
     }
+    /* Rounded address bar container + live location icon (Archive or Folder) */
+    gui_fill_round_rect(mem, &st->rc_addr_box, gui_dpi(6), g_theme.bg_input, g_theme.border);
+    gui_draw_vector_icon(mem, st->rc_addr_box.left + gui_dpi(14),
+                         (st->rc_addr_box.top + st->rc_addr_box.bottom) / 2,
+                         gui_dpi(15),
+                         st->in_archive ? VICON_ARCHIVE : VICON_FOLDER,
+                         st->in_archive ? gui_color_for_archive(st->arc_path) : g_theme.warning);
+    /* Rounded filter container + crisp magnifying glass icon */
+    gui_fill_round_rect(mem, &st->rc_filter_box, gui_dpi(6), g_theme.bg_input, g_theme.border);
+    gui_draw_vector_icon(mem, st->rc_filter_box.left + gui_dpi(13),
+                         (st->rc_filter_box.top + st->rc_filter_box.bottom) / 2,
+                         gui_dpi(14), VICON_SEARCH, g_theme.text_muted);
     MoveToEx(mem, 0, st->rc_nav.bottom - 1, NULL); LineTo(mem, cw, st->rc_nav.bottom - 1);
 
     /* 4. Left Sidebar */
@@ -1130,12 +1217,18 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
                     gui_fill_round_rect(mem, &ir, gui_dpi(6),
                                         active ? g_theme.bg_selected : g_theme.bg_hover, CLR_NONE);
                 }
-                COLORREF ic = (it->icon == VICON_ARCHIVE) ? g_theme.badge_krm :
-                              (it->icon == VICON_DRIVE) ? g_theme.info : g_theme.warning;
-                gui_draw_vector_icon(mem, ir.left + gui_dpi(14), (ir.top + ir.bottom) / 2, gui_dpi(13), it->icon, ic);
+                COLORREF ic = g_theme.warning;
+                if (it->icon == VICON_ARCHIVE)        ic = gui_color_for_archive(st->arc_path);
+                else if (it->icon == VICON_DRIVE)     ic = g_theme.info;
+                else if (it->icon == VICON_DESKTOP)   ic = g_theme.info;
+                else if (it->icon == VICON_DOCUMENTS) ic = g_theme.accent;
+                else if (it->icon == VICON_DOWNLOADS) ic = g_theme.success;
+                else if (it->icon == VICON_HOME)      ic = g_theme.badge_krm;
+                else if (it->icon == VICON_WORKSPACE) ic = g_theme.badge_rar;
+                gui_draw_vector_icon(mem, ir.left + gui_dpi(15), (ir.top + ir.bottom) / 2, gui_dpi(16), it->icon, ic);
                 SelectObject(mem, active ? g_theme.font_ui_bold : g_theme.font_ui);
                 SetTextColor(mem, active ? g_theme.accent : g_theme.text_primary);
-                RECT tr = { ir.left + gui_dpi(28), ir.top, ir.right - gui_dpi(6), ir.bottom };
+                RECT tr = { ir.left + gui_dpi(30), ir.top, ir.right - gui_dpi(6), ir.bottom };
                 wchar_t wl[64]; gui_a2w(it->label, wl, 64);
                 DrawTextW(mem, wl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 y += item_h + gui_dpi(2);
@@ -1256,20 +1349,26 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
             DrawTextW(mem, L"One-click compress selection to:", -1, &h2, DT_LEFT | DT_SINGLELINE);
             y += gui_dpi(22);
 
-            const wchar_t *qlbl[4] = { L"KRAM (.krm)", L"ZIP (.zip)", L"RAR5 (.rar)", L"ARJ (.arj)" };
+            wchar_t kram_qlbl[32];
+            swprintf(kram_qlbl, 32, L"KRAM (%s)", gui_kram_ext_w());
+            const wchar_t *qlbl[4] = { kram_qlbl, L"ZIP (.zip)", L"RAR5 (.rar)", L"ARJ (.arj)" };
             COLORREF qcol[4] = { g_theme.badge_krm, g_theme.badge_zip, g_theme.badge_rar, g_theme.badge_arj };
             int bw = (x1 - x0 - gui_dpi(8)) / 2;
-            int bh = gui_dpi(30);
+            int bh = gui_dpi(32);
             for (int k = 0; k < 4; k++) {
                 int rx = x0 + (k % 2) * (bw + gui_dpi(8));
                 int ry = y + (k / 2) * (bh + gui_dpi(8));
+                bool qhov = (k == st->insp_quick_hover);
                 SetRect(&st->insp_quick_rc[k], rx, ry, rx + bw, ry + bh);
                 gui_fill_round_rect(mem, &st->insp_quick_rc[k], gui_dpi(6),
-                                    (k == st->insp_quick_hover) ? qcol[k] : g_theme.bg_elevated,
+                                    qhov ? qcol[k] : g_theme.bg_elevated,
                                     qcol[k]);
+                gui_draw_vector_icon(mem, rx + gui_dpi(16), ry + bh / 2, gui_dpi(15),
+                                     VICON_ARCHIVE, qhov ? RGB(255, 255, 255) : qcol[k]);
                 SelectObject(mem, g_theme.font_ui_bold);
-                SetTextColor(mem, (k == st->insp_quick_hover) ? RGB(255, 255, 255) : g_theme.text_primary);
-                DrawTextW(mem, qlbl[k], -1, &st->insp_quick_rc[k], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SetTextColor(mem, qhov ? RGB(255, 255, 255) : g_theme.text_primary);
+                RECT qtr = { rx + gui_dpi(28), ry, rx + bw - gui_dpi(6), ry + bh };
+                DrawTextW(mem, qlbl[k], -1, &qtr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
         }
 
@@ -1304,15 +1403,20 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
         swprintf(sleft, 256, L"  %s  |  %zu visible  |  %d selected  |  Archive: %s -> %s",
                  wfmt, st->n_rows, scnt, wr, wa);
     } else {
-        swprintf(sleft, 256, L"  %zu items  |  %d selected  |  Drag & drop files to pack, or double-click any .krm / .zip / .rar / .arj",
+        swprintf(sleft, 256, L"  %zu items  |  %d selected  |  Drag & drop files to pack, or double-click any .kram / .krm / .zip / .rar / .arj",
                  st->n_rows, scnt);
     }
+    gui_shell_status_t sh;
+    gui_shell_get_status(&sh);
+    const wchar_t *menu_st = (sh.modern_menu && sh.classic_menu) ? L"Active" :
+                             sh.modern_menu ? L"Win11 Only" :
+                             sh.classic_menu ? L"Classic Only" : L"Not Installed";
     swprintf(sright, 160, L"Explorer Menu: %s   |   Theme: %s (%s)  ",
-             gui_shell_is_registered() ? L"Active" : L"Not Installed",
+             menu_st,
              gui_theme_mode_label(g_theme_mode), g_theme.is_dark ? L"Dark" : L"Light");
 
-    RECT slr = { 0, st->rc_status.top, cw - gui_dpi(340), st->rc_status.bottom };
-    RECT srr = { cw - gui_dpi(340), st->rc_status.top, cw, st->rc_status.bottom };
+    RECT slr = { 0, st->rc_status.top, cw - gui_dpi(360), st->rc_status.bottom };
+    RECT srr = { cw - gui_dpi(360), st->rc_status.top, cw, st->rc_status.bottom };
     DrawTextW(mem, sleft, -1, &slr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     DrawTextW(mem, sright, -1, &srr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
@@ -1364,18 +1468,28 @@ static LRESULT handle_lv_customdraw(main_state_t *st, NMLVCUSTOMDRAW *cd) {
                     DeleteObject(ab);
                 }
 
-                int ic = (r->kind == ROW_DIR || r->kind == ROW_PARENT) ? VICON_FOLDER :
-                         (r->kind == ROW_ARCHIVE) ? VICON_ARCHIVE : VICON_FILE;
-                COLORREF icol = (r->kind == ROW_DIR || r->kind == ROW_PARENT) ? g_theme.warning :
-                                (r->kind == ROW_ARCHIVE) ? g_theme.badge_krm : g_theme.text_secondary;
-                gui_draw_vector_icon(hdc, rc.left + gui_dpi(16), (rc.top + rc.bottom) / 2, gui_dpi(13), ic, icol);
+                int ic;
+                COLORREF icol;
+                if (r->kind == ROW_PARENT) {
+                    ic = VICON_FOLDER_UP;
+                    icol = g_theme.warning;
+                } else if (r->kind == ROW_DIR) {
+                    ic = VICON_FOLDER;
+                    icol = g_theme.warning;
+                } else if (r->kind == ROW_ARCHIVE) {
+                    ic = VICON_ARCHIVE;
+                    icol = gui_color_for_archive(r->name);
+                } else {
+                    ic = gui_icon_for_filename(r->name, &icol);
+                }
+                gui_draw_vector_icon(hdc, rc.left + gui_dpi(17), (rc.top + rc.bottom) / 2, gui_dpi(16), ic, icol);
 
                 wchar_t wname[260];
                 gui_a2w(r->name, wname, 260);
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, fg);
                 HGDIOBJ of = SelectObject(hdc, (r->kind == ROW_ARCHIVE || r->kind == ROW_DIR) ? g_theme.font_ui_bold : g_theme.font_ui);
-                RECT tr = { rc.left + gui_dpi(30), rc.top, rc.right - gui_dpi(6), rc.bottom };
+                RECT tr = { rc.left + gui_dpi(34), rc.top, rc.right - gui_dpi(6), rc.bottom };
                 DrawTextW(hdc, wname, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 SelectObject(hdc, of);
                 return CDRF_SKIPDEFAULT;
@@ -1422,97 +1536,138 @@ static LRESULT handle_lv_customdraw(main_state_t *st, NMLVCUSTOMDRAW *cd) {
 }
 
 /* ============================================================================
- * Dropdown Menus & In-App Right-Click Context Menu
+ * Dropdown Menus & In-App Right-Click Context Menu (with Crisp ARGB Icons!)
  * ============================================================================ */
+typedef struct {
+    HBITMAP bmps[24];
+    int count;
+} menu_icon_pool_t;
+
+static void menu_add_item(HMENU m, menu_icon_pool_t *pool, UINT flags, UINT id,
+                          const wchar_t *text, int icon_id, COLORREF col) {
+    AppendMenuW(m, flags, id, text);
+    if (icon_id > 0 && !(flags & MF_CHECKED) && pool && pool->count < 24) {
+        int msz = GetSystemMetrics(SM_CXSMICON);
+        if (msz < 16) msz = gui_dpi(16);
+        HBITMAP hb = gui_icon_create_menu_bitmap(icon_id, msz, col);
+        if (hb) {
+            MENUITEMINFOW mii;
+            memset(&mii, 0, sizeof(mii));
+            mii.cbSize = sizeof(mii);
+            mii.fMask = MIIM_BITMAP;
+            mii.hbmpItem = hb;
+            SetMenuItemInfoW(m, id, FALSE, &mii);
+            pool->bmps[pool->count++] = hb;
+        }
+    }
+}
+
+static void menu_pool_free(menu_icon_pool_t *pool) {
+    for (int i = 0; i < pool->count; i++) {
+        if (pool->bmps[i]) DeleteObject(pool->bmps[i]);
+    }
+    pool->count = 0;
+}
+
 static void show_menubar_popup(main_state_t *st, int tab_idx) {
     HMENU m = CreatePopupMenu();
+    menu_icon_pool_t pool = {0};
     if (tab_idx == 0) { /* File */
-        AppendMenuW(m, MF_STRING, IDM_OPEN_ARCHIVE, L"Open Archive...\tCtrl+O");
-        AppendMenuW(m, MF_STRING, IDM_ADD_ARCHIVE,  L"New / Add to Archive...\tCtrl+N");
+        menu_add_item(m, &pool, MF_STRING, IDM_OPEN_ARCHIVE, L"Open Archive...\tCtrl+O",       VICON_FOLDER,  g_theme.warning);
+        menu_add_item(m, &pool, MF_STRING, IDM_ADD_ARCHIVE,  L"New / Add to Archive...\tCtrl+N", VICON_ADD,    g_theme.accent);
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_EXTRACT_TO,   L"Extract Archive To...\tCtrl+E");
-        AppendMenuW(m, MF_STRING, IDM_CONVERT_ARC,  L"Convert / Shrink Archive...");
+        menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_TO,   L"Extract Archive To...\tCtrl+E", VICON_EXTRACT, g_theme.success);
+        menu_add_item(m, &pool, MF_STRING, IDM_CONVERT_ARC,  L"Convert / Shrink Archive...",   VICON_CONVERT, g_theme.badge_krm);
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_EXIT,         L"Exit\tAlt+F4");
+        AppendMenuW(m, MF_STRING, IDM_EXIT, L"Exit\tAlt+F4");
     } else if (tab_idx == 1) { /* Commands */
-        AppendMenuW(m, MF_STRING, IDM_ADD_ARCHIVE,  L"Add to Archive...");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_KRM,    L"Quick Compress to .krm (Max)");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_ZIP,    L"Quick Compress to .zip");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_RAR,    L"Quick Compress to .rar (RAR5)");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_ARJ,    L"Quick Compress to .arj");
+        wchar_t qk_lbl[64];
+        swprintf(qk_lbl, 64, L"Quick Compress to %s (Max)", gui_kram_ext_w());
+        menu_add_item(m, &pool, MF_STRING, IDM_ADD_ARCHIVE,  L"Add to Archive...",               VICON_ADD,     g_theme.accent);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_KRM,    qk_lbl,                             VICON_ARCHIVE, g_theme.badge_krm);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_ZIP,    L"Quick Compress to .zip",          VICON_ARCHIVE, g_theme.badge_zip);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_RAR,    L"Quick Compress to .rar (RAR5)",   VICON_ARCHIVE, g_theme.badge_rar);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_ARJ,    L"Quick Compress to .arj",          VICON_ARCHIVE, g_theme.badge_arj);
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_EXTRACT_HERE, L"Extract Here");
-        AppendMenuW(m, MF_STRING, IDM_EXTRACT_SUB,  L"Extract to Subfolder\\");
-        AppendMenuW(m, MF_STRING, IDM_TEST_ARCHIVE, L"Test Integrity (BLAKE3/CRC32)\tCtrl+T");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_VIEW,   L"Quick View File\tF3");
-        AppendMenuW(m, MF_STRING, IDM_ARCHIVE_INFO, L"Archive Info & Buckets");
+        menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_HERE, L"Extract Here",                    VICON_EXTRACT, g_theme.success);
+        menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_SUB,  L"Extract to Subfolder\\",          VICON_EXTRACT, g_theme.success);
+        menu_add_item(m, &pool, MF_STRING, IDM_TEST_ARCHIVE, L"Test Integrity (BLAKE3/CRC32)\tCtrl+T", VICON_TEST, g_theme.info);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_VIEW,   L"Quick View File\tF3",             VICON_VIEW,    g_theme.text_primary);
+        menu_add_item(m, &pool, MF_STRING, IDM_ARCHIVE_INFO, L"Archive Info & Buckets",          VICON_INFO,    g_theme.info);
     } else if (tab_idx == 2) { /* View */
         AppendMenuW(m, MF_STRING | (st->show_sidebar ? MF_CHECKED : 0),   IDM_TOGGLE_SIDEBAR,   L"Show Places Sidebar");
         AppendMenuW(m, MF_STRING | (st->show_inspector ? MF_CHECKED : 0), IDM_TOGGLE_INSPECTOR, L"Show Inspector & Preview\tCtrl+I");
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING | (g_theme_mode == GUI_THEME_SYSTEM ? MF_CHECKED : 0), IDM_THEME_SYSTEM, L"Theme: System (Auto)");
-        AppendMenuW(m, MF_STRING | (g_theme_mode == GUI_THEME_LIGHT  ? MF_CHECKED : 0), IDM_THEME_LIGHT,  L"Theme: Light");
-        AppendMenuW(m, MF_STRING | (g_theme_mode == GUI_THEME_DARK   ? MF_CHECKED : 0), IDM_THEME_DARK,   L"Theme: Dark");
+        menu_add_item(m, &pool, MF_STRING | (g_theme_mode == GUI_THEME_SYSTEM ? MF_CHECKED : 0), IDM_THEME_SYSTEM, L"Theme: System (Auto)", VICON_THEME,       g_theme.accent);
+        menu_add_item(m, &pool, MF_STRING | (g_theme_mode == GUI_THEME_LIGHT  ? MF_CHECKED : 0), IDM_THEME_LIGHT,  L"Theme: Light",         VICON_THEME_LIGHT, g_theme.warning);
+        menu_add_item(m, &pool, MF_STRING | (g_theme_mode == GUI_THEME_DARK   ? MF_CHECKED : 0), IDM_THEME_DARK,   L"Theme: Dark",          VICON_THEME_DARK,  g_theme.badge_krm);
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_REFRESH, L"Refresh\tF5");
+        menu_add_item(m, &pool, MF_STRING, IDM_REFRESH, L"Refresh\tF5", VICON_REFRESH, g_theme.text_primary);
     } else if (tab_idx == 3) { /* Tools */
-        AppendMenuW(m, MF_STRING, IDM_SETTINGS_SHELL,   L"Appearance & Explorer Right-Click Menus...");
+        menu_add_item(m, &pool, MF_STRING, IDM_SETTINGS_SHELL,   L"Settings...\tCtrl+,", VICON_SETTINGS, g_theme.accent);
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_SHELL_REGISTER,   L"Install Windows Explorer Right-Click Menus");
-        AppendMenuW(m, MF_STRING, IDM_SHELL_UNREGISTER, L"Remove Windows Explorer Right-Click Menus");
+        menu_add_item(m, &pool, MF_STRING, IDM_SHELL_REGISTER,   L"Install Windows Explorer Context Menus", VICON_CHECK_CIRCLE, g_theme.success);
+        menu_add_item(m, &pool, MF_STRING, IDM_SHELL_UNREGISTER, L"Remove Windows Explorer Context Menus",  VICON_ERROR_CIRCLE, g_theme.danger);
     } else { /* Help */
-        AppendMenuW(m, MF_STRING, IDM_ABOUT, L"About KRAM...");
+        menu_add_item(m, &pool, MF_STRING, IDM_ABOUT, L"About KRAM...", VICON_KRAM_MARK, g_theme.accent);
     }
 
     POINT pt = { st->menu_tabs[tab_idx].rc.left, st->menu_tabs[tab_idx].rc.bottom };
     ClientToScreen(st->hwnd, &pt);
     TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, st->hwnd, NULL);
     DestroyMenu(m);
+    menu_pool_free(&pool);
 }
 
 static void show_list_context_menu(main_state_t *st, POINT screen_pt) {
     HMENU m = CreatePopupMenu();
+    menu_icon_pool_t pool = {0};
     char arc_path[MAX_PATH * 2];
     bool has_arc = get_active_archive_path(st, arc_path, sizeof(arc_path));
     int sel = ListView_GetNextItem(st->h_list, -1, LVNI_SELECTED);
 
     if (st->in_archive) {
         if (sel >= 0 && (size_t)sel < st->n_rows && st->rows[sel].kind != ROW_DIR && st->rows[sel].kind != ROW_PARENT) {
-            AppendMenuW(m, MF_STRING, IDM_QUICK_VIEW, L"Quick View File");
+            menu_add_item(m, &pool, MF_STRING, IDM_QUICK_VIEW, L"Quick View File", VICON_VIEW, g_theme.text_primary);
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         }
-        AppendMenuW(m, MF_STRING, IDM_EXTRACT_TO,   L"Extract Archive To...");
-        AppendMenuW(m, MF_STRING, IDM_EXTRACT_HERE, L"Extract Here");
-        AppendMenuW(m, MF_STRING, IDM_EXTRACT_SUB,  L"Extract to Subfolder\\");
+        menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_TO,   L"Extract Archive To...",         VICON_EXTRACT, g_theme.success);
+        menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_HERE, L"Extract Here",                  VICON_EXTRACT, g_theme.success);
+        menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_SUB,  L"Extract to Subfolder\\",        VICON_EXTRACT, g_theme.success);
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_TEST_ARCHIVE, L"Test Integrity (BLAKE3/CRC32)");
-        AppendMenuW(m, MF_STRING, IDM_CONVERT_ARC,  L"Convert / Shrink Archive...");
-        AppendMenuW(m, MF_STRING, IDM_ARCHIVE_INFO, L"Archive Info & Buckets");
+        menu_add_item(m, &pool, MF_STRING, IDM_TEST_ARCHIVE, L"Test Integrity (BLAKE3/CRC32)", VICON_TEST,    g_theme.info);
+        menu_add_item(m, &pool, MF_STRING, IDM_CONVERT_ARC,  L"Convert / Shrink Archive...",   VICON_CONVERT, g_theme.badge_krm);
+        menu_add_item(m, &pool, MF_STRING, IDM_ARCHIVE_INFO, L"Archive Info & Buckets",        VICON_INFO,    g_theme.info);
     } else {
         if (sel >= 0) {
-            AppendMenuW(m, MF_STRING, IDM_OPEN_ITEM, L"Open");
+            menu_add_item(m, &pool, MF_STRING, IDM_OPEN_ITEM, L"Open", VICON_FOLDER, g_theme.warning);
             if ((size_t)sel < st->n_rows && st->rows[sel].kind != ROW_DIR && st->rows[sel].kind != ROW_PARENT) {
-                AppendMenuW(m, MF_STRING, IDM_QUICK_VIEW, L"Quick View");
+                menu_add_item(m, &pool, MF_STRING, IDM_QUICK_VIEW, L"Quick View", VICON_VIEW, g_theme.text_primary);
             }
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         }
         if (has_arc) {
-            AppendMenuW(m, MF_STRING, IDM_EXTRACT_TO,   L"Extract files...");
-            AppendMenuW(m, MF_STRING, IDM_EXTRACT_HERE, L"Extract Here");
-            AppendMenuW(m, MF_STRING, IDM_EXTRACT_SUB,  L"Extract to Subfolder\\");
-            AppendMenuW(m, MF_STRING, IDM_TEST_ARCHIVE, L"Test Archive Integrity");
-            AppendMenuW(m, MF_STRING, IDM_CONVERT_ARC,  L"Convert / Shrink to .krm...");
+            wchar_t conv_lbl[64];
+            swprintf(conv_lbl, 64, L"Convert / Shrink to %s...", gui_kram_ext_w());
+            menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_TO,   L"Extract files...",          VICON_EXTRACT, g_theme.success);
+            menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_HERE, L"Extract Here",              VICON_EXTRACT, g_theme.success);
+            menu_add_item(m, &pool, MF_STRING, IDM_EXTRACT_SUB,  L"Extract to Subfolder\\",    VICON_EXTRACT, g_theme.success);
+            menu_add_item(m, &pool, MF_STRING, IDM_TEST_ARCHIVE, L"Test Archive Integrity",    VICON_TEST,    g_theme.info);
+            menu_add_item(m, &pool, MF_STRING, IDM_CONVERT_ARC,  conv_lbl,                     VICON_CONVERT, g_theme.badge_krm);
             AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         }
-        AppendMenuW(m, MF_STRING, IDM_ADD_ARCHIVE, L"Add to Archive...");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_KRM,   L"Compress to .krm (KRAM Max)");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_ZIP,   L"Compress to .zip");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_RAR,   L"Compress to .rar (RAR5)");
-        AppendMenuW(m, MF_STRING, IDM_QUICK_ARJ,   L"Compress to .arj");
+        wchar_t pack_lbl[64];
+        swprintf(pack_lbl, 64, L"Compress to %s (KRAM Max)", gui_kram_ext_w());
+        menu_add_item(m, &pool, MF_STRING, IDM_ADD_ARCHIVE, L"Add to Archive...",              VICON_ADD,     g_theme.accent);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_KRM,   pack_lbl,                          VICON_ARCHIVE, g_theme.badge_krm);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_ZIP,   L"Compress to .zip",               VICON_ARCHIVE, g_theme.badge_zip);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_RAR,   L"Compress to .rar (RAR5)",        VICON_ARCHIVE, g_theme.badge_rar);
+        menu_add_item(m, &pool, MF_STRING, IDM_QUICK_ARJ,   L"Compress to .arj",               VICON_ARCHIVE, g_theme.badge_arj);
     }
 
     TrackPopupMenuEx(m, TPM_LEFTALIGN | TPM_TOPALIGN, screen_pt.x, screen_pt.y, st->hwnd, NULL);
     DestroyMenu(m);
+    menu_pool_free(&pool);
 }
 
 /* ============================================================================
@@ -1547,7 +1702,7 @@ static void handle_command(main_state_t *st, int id) {
             OPENFILENAMEW ofn = {0};
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner = st->hwnd;
-            ofn.lpstrFilter = L"All Supported Archives (*.krm;*.zip;*.rar;*.arj)\0*.krm;*.zip;*.rar;*.arj\0KRAM (*.krm)\0*.krm\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\0ARJ (*.arj)\0*.arj\0All Files (*.*)\0*.*\0";
+            ofn.lpstrFilter = L"All Supported Archives (*.kram;*.krm;*.zip;*.rar;*.arj)\0*.kram;*.krm;*.zip;*.rar;*.arj\0KRAM (*.kram;*.krm)\0*.kram;*.krm\0ZIP (*.zip)\0*.zip\0RAR (*.rar)\0*.rar\0ARJ (*.arj)\0*.arj\0All Files (*.*)\0*.*\0";
             ofn.lpstrFile = fbuf;
             ofn.nMaxFile = MAX_PATH * 2;
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -1584,7 +1739,7 @@ static void handle_command(main_state_t *st, int id) {
         case IDM_EXTRACT_SUB: {
             char arc[MAX_PATH * 2];
             if (!get_active_archive_path(st, arc, sizeof(arc))) {
-                MessageBoxW(st->hwnd, L"Open or select a .krm, .zip, .rar, or .arj archive first.", L"KRAM", MB_ICONINFORMATION);
+                MessageBoxW(st->hwnd, L"Open or select a .kram, .krm, .zip, .rar, or .arj archive first.", L"KRAM", MB_ICONINFORMATION);
                 break;
             }
             int mk = (id == IDM_EXTRACT_HERE) ? 1 : (id == IDM_EXTRACT_SUB ? 2 : 0);
@@ -1662,24 +1817,42 @@ static void handle_command(main_state_t *st, int id) {
             InvalidateRect(st->hwnd, NULL, TRUE);
             break;
         case IDM_SHELL_REGISTER: {
+            HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
             char err[256] = {0};
-            if (gui_shell_register(err, sizeof(err))) {
-                MessageBoxW(st->hwnd,
-                            L"KRAM right-click menus & .krm file association installed!\n\n"
-                            L"Right-click any file, folder, or archive (.krm/.zip/.rar/.arj) in Explorer.\n"
-                            L"(On Windows 11, classic menus appear under 'Show more options' or Shift+Right-Click.)",
-                            L"KRAM Shell Integration", MB_ICONINFORMATION);
+            bool ok = gui_shell_register(err, sizeof(err));
+            SetCursor(prev_cur);
+            if (ok) {
+                if (err[0]) {
+                    wchar_t we[256]; gui_a2w(err, we, 256);
+                    MessageBoxW(st->hwnd, we, L"KRAM Settings", MB_ICONWARNING);
+                } else {
+                    MessageBoxW(st->hwnd,
+                                L"KRAM Windows Explorer context menus & .kram/.krm file associations installed!\n\n"
+                                L"Right-click any file, folder, or archive (.kram/.krm/.zip/.rar/.arj) in Explorer.\n"
+                                L"(Installed for both the Windows 11 top-level menu and classic 'Show more options'.)",
+                                L"KRAM Settings", MB_ICONINFORMATION);
+                }
             } else {
-                wchar_t we[256]; gui_a2w(err, we, 256);
+                wchar_t we[256]; gui_a2w(err[0] ? err : "Failed to install Explorer context menus.", we, 256);
                 MessageBoxW(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
             }
             InvalidateRect(st->hwnd, NULL, TRUE);
             break;
         }
         case IDM_SHELL_UNREGISTER: {
+            HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
             char err[256] = {0};
-            gui_shell_unregister(err, sizeof(err));
-            MessageBoxW(st->hwnd, L"KRAM right-click Explorer menus have been removed.", L"KRAM Shell Integration", MB_ICONINFORMATION);
+            bool ok = gui_shell_unregister_ex(false, err, sizeof(err));
+            SetCursor(prev_cur);
+            if (ok) {
+                MessageBoxW(st->hwnd,
+                            L"KRAM Windows Explorer context menus have been removed.\n\n"
+                            L"(.kram / .krm file associations were kept; open Settings if you also want to remove them.)",
+                            L"KRAM Settings", MB_ICONINFORMATION);
+            } else {
+                wchar_t we[256]; gui_a2w(err[0] ? err : "Failed to remove Explorer context menus.", we, 256);
+                MessageBoxW(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
+            }
             InvalidateRect(st->hwnd, NULL, TRUE);
             break;
         }
@@ -1735,7 +1908,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 { IDM_CONVERT_ARC,      VICON_CONVERT,   L"Convert",    false, {0} },
                 { IDM_ARCHIVE_INFO,     VICON_INFO,      L"Info",       false, {0} },
                 { IDM_TOGGLE_INSPECTOR, VICON_INSPECTOR, L"Inspector",  true,  {0} },
-                { IDM_SETTINGS_SHELL,   VICON_SHELL,     L"Shell Menu", true,  {0} },
+                { IDM_SETTINGS_SHELL,   VICON_SETTINGS,  L"Settings",   true,  {0} },
                 { IDM_THEME_CYCLE,      VICON_THEME,     L"Theme",      true,  {0} }
             };
             memcpy(st->tb_btns, init_tb, sizeof(init_tb));
@@ -1745,16 +1918,16 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
             DragAcceptFiles(hwnd, TRUE);
 
-            /* Address Bar & Live Filter */
+            /* Address Bar & Live Filter (borderless inside smooth rounded containers) */
             st->h_addr = CreateWindowExW(0, L"EDIT", L"",
-                                         WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-                                         0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)IDC_ADDR_EDIT, g_hinst, NULL);
+                                         WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                         0, 0, 100, 20, hwnd, (HMENU)(INT_PTR)IDC_ADDR_EDIT, g_hinst, NULL);
             st->orig_addr_proc = (WNDPROC)SetWindowLongPtrW(st->h_addr, GWLP_WNDPROC, (LONG_PTR)addr_sub_proc);
 
             st->h_filter = CreateWindowExW(0, L"EDIT", L"",
-                                           WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-                                           0, 0, 100, 24, hwnd, (HMENU)(INT_PTR)IDC_FILTER_EDIT, g_hinst, NULL);
-            SendMessageW(st->h_filter, EM_SETCUEBANNER, TRUE, (LPARAM)L"Filter files (instant)...");
+                                           WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                           0, 0, 100, 20, hwnd, (HMENU)(INT_PTR)IDC_FILTER_EDIT, g_hinst, NULL);
+            SendMessageW(st->h_filter, EM_SETCUEBANNER, TRUE, (LPARAM)L"Filter files...");
 
             /* Main Report ListView */
             st->h_list = CreateWindowExW(0, WC_LISTVIEWW, L"",
@@ -1793,8 +1966,43 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                            0, 0, 68, 22, hwnd, (HMENU)(INT_PTR)IDC_POPOUT_BTN, g_hinst, NULL);
 
             gui_main_refresh_theme(hwnd);
+            if (g_auto_update) {
+                HANDLE hupd = CreateThread(NULL, 0, startup_update_worker, hwnd, 0, NULL);
+                if (hupd) CloseHandle(hupd);
+            }
             return 0;
         }
+        case WM_KRAM_AUTO_UPDATE_READY: {
+            startup_upd_ready_t *ev = (startup_upd_ready_t *)lp;
+            if (!ev) return 0;
+            if (g_auto_update && ev->installer_path[0]) {
+                if (IsWindowEnabled(hwnd)) {
+                    char err[256] = {0};
+                    if (gui_updater_launch_installer(ev->installer_path, err, sizeof(err))) {
+                        free(ev);
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                        return 0;
+                    }
+                } else {
+                    /* A modal dialog is active; defer launching until window closes or regains control */
+                    wcsncpy(st->pending_upd_installer, ev->installer_path, MAX_PATH * 2 - 1);
+                }
+            }
+            free(ev);
+            return 0;
+        }
+        case WM_ENABLE:
+            if (wp && st->pending_upd_installer[0] && g_auto_update) {
+                wchar_t inst[MAX_PATH * 2];
+                wcsncpy(inst, st->pending_upd_installer, MAX_PATH * 2 - 1);
+                inst[MAX_PATH * 2 - 1] = 0;
+                st->pending_upd_installer[0] = 0;
+                char err[256] = {0};
+                if (gui_updater_launch_installer(inst, err, sizeof(err))) {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+            }
+            return 0;
         case WM_SIZE:
             layout_main(st, LOWORD(lp), HIWORD(lp));
             InvalidateRect(hwnd, NULL, FALSE);
@@ -1834,7 +2042,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
             for (int i = 0; i < 5; i++) if (PtInRect(&st->menu_tabs[i].rc, pt)) st->menu_hover = i;
             for (int i = 0; i < st->tb_count; i++) if (PtInRect(&st->tb_btns[i].rc, pt)) st->tb_hover = i;
-            for (int i = 0; i < 3; i++) if (PtInRect(&st->nav_rects[i], pt)) st->nav_hover = i;
+            for (int i = 0; i < 4; i++) if (PtInRect(&st->nav_rects[i], pt)) st->nav_hover = i;
             if (!st->in_archive && !IsRectEmpty(&st->rc_insp_card)) {
                 for (int i = 0; i < 4; i++) if (PtInRect(&st->insp_quick_rc[i], pt)) st->insp_quick_hover = i;
             }
@@ -1868,6 +2076,9 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (PtInRect(&st->nav_rects[0], pt)) { nav_back(st); return 0; }
             if (PtInRect(&st->nav_rects[1], pt)) { nav_up(st); return 0; }
             if (PtInRect(&st->nav_rects[2], pt)) { handle_command(st, IDM_NAV_HOME); return 0; }
+            if (PtInRect(&st->nav_rects[3], pt)) { handle_command(st, IDM_REFRESH); return 0; }
+            if (PtInRect(&st->rc_addr_box, pt)) { SetFocus(st->h_addr); return 0; }
+            if (PtInRect(&st->rc_filter_box, pt)) { SetFocus(st->h_filter); return 0; }
 
             if (!st->in_archive && !IsRectEmpty(&st->rc_insp_card)) {
                 const int qids[4] = { IDM_QUICK_KRM, IDM_QUICK_ZIP, IDM_QUICK_RAR, IDM_QUICK_ARJ };
@@ -1965,7 +2176,9 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     }
                 } else if (nm->code == LVN_KEYDOWN) {
                     NMLVKEYDOWN *kd = (NMLVKEYDOWN *)lp;
-                    if (kd->wVKey == VK_RETURN) activate_selected_row(st);
+                    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    if (ctrl && kd->wVKey == VK_OEM_COMMA) handle_command(st, IDM_SETTINGS_SHELL);
+                    else if (kd->wVKey == VK_RETURN) activate_selected_row(st);
                     else if (kd->wVKey == VK_BACK) nav_up(st);
                     else if (kd->wVKey == VK_F5) handle_command(st, IDM_REFRESH);
                     else if (kd->wVKey == VK_F3) action_quick_view_selected(st);
@@ -1981,6 +2194,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else if (ctrl && wp == 'T') handle_command(st, IDM_TEST_ARCHIVE);
             else if (ctrl && wp == 'I') handle_command(st, IDM_TOGGLE_INSPECTOR);
             else if (ctrl && wp == 'F') SetFocus(st->h_filter);
+            else if (ctrl && wp == VK_OEM_COMMA) handle_command(st, IDM_SETTINGS_SHELL);
             else if (wp == VK_F5) handle_command(st, IDM_REFRESH);
             return 0;
         }
@@ -2002,9 +2216,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
     InitCommonControlsEx(&icc);
 
-    g_hicon_big   = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
-    g_hicon_small = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     gui_theme_init();
+    gui_icons_load_app_icons(hInstance);
 
     /* Parse wide command-line arguments cleanly */
     int argc = 0;
@@ -2015,22 +2228,83 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
         char cmd[128];
         gui_w2a(wargv[1], cmd, sizeof(cmd));
 
+        if (_stricmp(cmd, "--check-update") == 0) {
+            bool silent = false;
+            bool install = false;
+            for (int i = 2; i < argc; i++) {
+                if (_wcsicmp(wargv[i], L"--silent") == 0) silent = true;
+                else if (_wcsicmp(wargv[i], L"--install") == 0) install = true;
+            }
+            gui_update_info_t info;
+            bool ok = gui_updater_check(&info);
+            int exit_code = ok ? 0 : 1;
+            if (ok && info.update_available && install && info.has_installer_asset) {
+                wchar_t inst_path[MAX_PATH * 2] = {0};
+                char err[256] = {0};
+                if (gui_updater_download(&info, inst_path, MAX_PATH * 2, err, sizeof(err)) &&
+                    gui_updater_launch_installer(inst_path, err, sizeof(err))) {
+                    exit_code = 0;
+                } else {
+                    exit_code = 1;
+                    if (!silent) {
+                        wchar_t we[256]; gui_a2w(err[0] ? err : "Update installation failed.", we, 256);
+                        MessageBoxW(NULL, we, L"KRAM Updater", MB_ICONERROR);
+                    }
+                }
+            } else if (!silent) {
+                wchar_t wmsg[384], wcur[32], wlat[64];
+                gui_a2w(KRAM_APP_VERSION, wcur, 32);
+                if (!ok) {
+                    gui_a2w(info.error[0] ? info.error : "Update check failed.", wmsg, 384);
+                } else if (info.update_available) {
+                    gui_a2w(info.latest_version, wlat, 64);
+                    swprintf(wmsg, 384, L"New version KRAM v%s is available (installed: v%s).", wlat, wcur);
+                } else {
+                    swprintf(wmsg, 384, L"KRAM v%s is up to date.", wcur);
+                }
+                MessageBoxW(NULL, wmsg, L"KRAM Updater", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
+            }
+            LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return exit_code;
+        }
         if (_stricmp(cmd, "--register-shell") == 0) {
+            bool silent = false;
+            for (int i = 2; i < argc; i++) {
+                if (_wcsicmp(wargv[i], L"--silent") == 0) silent = true;
+            }
             char err[256] = {0};
             bool ok = gui_shell_register(err, sizeof(err));
-            if (argc < 3 || _wcsicmp(wargv[2], L"--silent") != 0) {
-                MessageBoxW(NULL, ok ? L"KRAM right-click menus installed in Windows Explorer!" : L"Failed to install Explorer menus.",
-                            L"KRAM", ok ? MB_ICONINFORMATION : MB_ICONERROR);
+            if (!silent) {
+                wchar_t wmsg[384];
+                if (ok && !err[0]) {
+                    wcscpy(wmsg, L"KRAM Windows Explorer context menus & .krm association installed!");
+                } else {
+                    gui_a2w(err[0] ? err : "Failed to install Explorer context menus.", wmsg, 384);
+                }
+                MessageBoxW(NULL, wmsg, L"KRAM", ok ? (err[0] ? MB_ICONWARNING : MB_ICONINFORMATION) : MB_ICONERROR);
             }
             LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return ok ? 0 : 1;
         }
         if (_stricmp(cmd, "--unregister-shell") == 0) {
-            char err[256] = {0};
-            gui_shell_unregister(err, sizeof(err));
-            if (argc < 3 || _wcsicmp(wargv[2], L"--silent") != 0) {
-                MessageBoxW(NULL, L"KRAM right-click menus removed.", L"KRAM", MB_ICONINFORMATION);
+            bool silent = false;
+            bool remove_assoc = true;
+            for (int i = 2; i < argc; i++) {
+                if (_wcsicmp(wargv[i], L"--silent") == 0) silent = true;
+                else if (_wcsicmp(wargv[i], L"--keep-assoc") == 0) remove_assoc = false;
             }
-            LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return 0;
+            char err[256] = {0};
+            bool ok = gui_shell_unregister_ex(remove_assoc, err, sizeof(err));
+            if (!silent) {
+                wchar_t wmsg[384];
+                if (ok) {
+                    wcscpy(wmsg, remove_assoc
+                                     ? L"KRAM Windows Explorer context menus & .krm association removed."
+                                     : L"KRAM Windows Explorer context menus removed (.krm association kept).");
+                } else {
+                    gui_a2w(err[0] ? err : "Failed to remove Explorer context menus.", wmsg, 384);
+                }
+                MessageBoxW(NULL, wmsg, L"KRAM", ok ? MB_ICONINFORMATION : MB_ICONERROR);
+            }
+            LocalFree(wargv); gui_theme_shutdown(); CoUninitialize(); return ok ? 0 : 1;
         }
         if (_stricmp(cmd, "--pack-dialog") == 0 && argc >= 3) {
             int n = argc - 2;
@@ -2090,13 +2364,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
     }
 
     /* Launch Main KRAM Explorer Window */
-    WNDCLASSW wc = {0};
+    WNDCLASSEXW wc = {0};
+    wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = main_wnd_proc;
     wc.hInstance = hInstance;
     wc.hIcon = g_hicon_big;
+    wc.hIconSm = g_hicon_small;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.lpszClassName = L"KramMainWindow";
-    RegisterClassW(&wc);
+    RegisterClassExW(&wc);
 
     main_state_t state;
     memset(&state, 0, sizeof(state));
@@ -2151,6 +2427,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
     free(state.rows);
     kram_arc_listing_free(&state.listing);
     kram_neural_shutdown();
+    gui_icons_free_app_icons();
     gui_theme_shutdown();
     CoUninitialize();
     return 0;

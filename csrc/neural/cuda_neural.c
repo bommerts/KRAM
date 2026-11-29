@@ -1,5 +1,15 @@
 #include "neural_internal.h"
+#ifdef _WIN32
 #include <windows.h>
+#define KRAM_CU_CALL __stdcall
+typedef HMODULE kram_dl_t;
+#define KRAM_DLSYM(lib, sym) ((void *)GetProcAddress((lib), (sym)))
+#else
+#include <dlfcn.h>
+#define KRAM_CU_CALL
+typedef void *kram_dl_t;
+#define KRAM_DLSYM(lib, sym) dlsym((lib), (sym))
+#endif
 #include <math.h>
 
 /* ============================================================================
@@ -71,33 +81,33 @@ typedef struct {
 #define CUBLASLT_REDUCTION_SCHEME_NONE 0
 
 /* Function pointer types */
-typedef CUresult (__stdcall *pfn_cuInit)(unsigned int);
-typedef CUresult (__stdcall *pfn_cuDeviceGet)(CUdevice *, int);
-typedef CUresult (__stdcall *pfn_cuCtxCreate_v2)(CUcontext *, unsigned int, CUdevice);
-typedef CUresult (__stdcall *pfn_cuCtxDestroy_v2)(CUcontext);
-typedef CUresult (__stdcall *pfn_cuCtxSetCurrent)(CUcontext);
-typedef CUresult (__stdcall *pfn_cuMemAlloc_v2)(CUdeviceptr *, size_t);
-typedef CUresult (__stdcall *pfn_cuMemFree_v2)(CUdeviceptr);
-typedef CUresult (__stdcall *pfn_cuMemsetD8_v2)(CUdeviceptr, unsigned char, size_t);
-typedef CUresult (__stdcall *pfn_cuMemcpyHtoD_v2)(CUdeviceptr, const void *, size_t);
-typedef CUresult (__stdcall *pfn_cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t);
-typedef CUresult (__stdcall *pfn_cuMemcpyHtoDAsync_v2)(CUdeviceptr, const void *, size_t, CUstream);
-typedef CUresult (__stdcall *pfn_cuMemcpyDtoHAsync_v2)(void *, CUdeviceptr, size_t, CUstream);
-typedef CUresult (__stdcall *pfn_cuStreamCreate)(CUstream *, unsigned int);
-typedef CUresult (__stdcall *pfn_cuStreamDestroy_v2)(CUstream);
-typedef CUresult (__stdcall *pfn_cuStreamSynchronize)(CUstream);
-typedef CUresult (__stdcall *pfn_cuModuleLoadData)(CUmodule *, const void *);
-typedef CUresult (__stdcall *pfn_cuModuleUnload)(CUmodule);
-typedef CUresult (__stdcall *pfn_cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
-typedef CUresult (__stdcall *pfn_cuLaunchKernel)(CUfunction, unsigned int, unsigned int, unsigned int,
+typedef CUresult (KRAM_CU_CALL *pfn_cuInit)(unsigned int);
+typedef CUresult (KRAM_CU_CALL *pfn_cuDeviceGet)(CUdevice *, int);
+typedef CUresult (KRAM_CU_CALL *pfn_cuCtxCreate_v2)(CUcontext *, unsigned int, CUdevice);
+typedef CUresult (KRAM_CU_CALL *pfn_cuCtxDestroy_v2)(CUcontext);
+typedef CUresult (KRAM_CU_CALL *pfn_cuCtxSetCurrent)(CUcontext);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemAlloc_v2)(CUdeviceptr *, size_t);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemFree_v2)(CUdeviceptr);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemsetD8_v2)(CUdeviceptr, unsigned char, size_t);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemcpyHtoD_v2)(CUdeviceptr, const void *, size_t);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemcpyDtoH_v2)(void *, CUdeviceptr, size_t);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemcpyHtoDAsync_v2)(CUdeviceptr, const void *, size_t, CUstream);
+typedef CUresult (KRAM_CU_CALL *pfn_cuMemcpyDtoHAsync_v2)(void *, CUdeviceptr, size_t, CUstream);
+typedef CUresult (KRAM_CU_CALL *pfn_cuStreamCreate)(CUstream *, unsigned int);
+typedef CUresult (KRAM_CU_CALL *pfn_cuStreamDestroy_v2)(CUstream);
+typedef CUresult (KRAM_CU_CALL *pfn_cuStreamSynchronize)(CUstream);
+typedef CUresult (KRAM_CU_CALL *pfn_cuModuleLoadData)(CUmodule *, const void *);
+typedef CUresult (KRAM_CU_CALL *pfn_cuModuleUnload)(CUmodule);
+typedef CUresult (KRAM_CU_CALL *pfn_cuModuleGetFunction)(CUfunction *, CUmodule, const char *);
+typedef CUresult (KRAM_CU_CALL *pfn_cuLaunchKernel)(CUfunction, unsigned int, unsigned int, unsigned int,
                                                  unsigned int, unsigned int, unsigned int,
                                                  unsigned int, CUstream, void **, void **);
-typedef CUresult (__stdcall *pfn_cuStreamBeginCapture_v2)(CUstream, int);
-typedef CUresult (__stdcall *pfn_cuStreamEndCapture)(CUstream, CUgraph *);
-typedef CUresult (__stdcall *pfn_cuGraphInstantiateWithFlags)(CUgraphExec *, CUgraph, uint64_t);
-typedef CUresult (__stdcall *pfn_cuGraphLaunch)(CUgraphExec, CUstream);
-typedef CUresult (__stdcall *pfn_cuGraphDestroy)(CUgraph);
-typedef CUresult (__stdcall *pfn_cuGraphExecDestroy)(CUgraphExec);
+typedef CUresult (KRAM_CU_CALL *pfn_cuStreamBeginCapture_v2)(CUstream, int);
+typedef CUresult (KRAM_CU_CALL *pfn_cuStreamEndCapture)(CUstream, CUgraph *);
+typedef CUresult (KRAM_CU_CALL *pfn_cuGraphInstantiateWithFlags)(CUgraphExec *, CUgraph, uint64_t);
+typedef CUresult (KRAM_CU_CALL *pfn_cuGraphLaunch)(CUgraphExec, CUstream);
+typedef CUresult (KRAM_CU_CALL *pfn_cuGraphDestroy)(CUgraph);
+typedef CUresult (KRAM_CU_CALL *pfn_cuGraphExecDestroy)(CUgraphExec);
 
 typedef nvrtcResult (*pfn_nvrtcCreateProgram)(nvrtcProgram *, const char *, const char *, int, const char *const *, const char *const *);
 typedef nvrtcResult (*pfn_nvrtcCompileProgram)(nvrtcProgram, int, const char *const *);
@@ -655,7 +665,7 @@ static const char *k_cuda_kernels_src =
 typedef struct {
     bool probed;
     bool ok;
-    HMODULE h_cuda, h_nvrtc, h_cublas, h_cublasLt;
+    kram_dl_t h_cuda, h_nvrtc, h_cublas, h_cublasLt;
 
     pfn_cuInit cuInit;
     pfn_cuDeviceGet cuDeviceGet;
@@ -781,7 +791,7 @@ static cuda_api_t  g_cu;
 static gpu_model_t g_mod;
 
 #define LOAD_SYM(lib, var, name) do { \
-    g_cu.var = (pfn_##name)GetProcAddress(lib, #name); \
+    g_cu.var = (pfn_##name)KRAM_DLSYM(lib, #name); \
     if (!g_cu.var) { fprintf(stderr, "[KRAM CUDA] Missing symbol: %s\n", #name); return false; } \
 } while (0)
 
@@ -789,6 +799,7 @@ static bool cuda_init_once(void) {
     if (g_cu.probed) return g_cu.ok;
     g_cu.probed = true;
 
+#ifdef _WIN32
     /* Add cuda_rt\ beside executable (and relative cwd) so DLL dependencies resolve */
     char exe_dir[MAX_PATH] = {0};
     GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
@@ -807,30 +818,40 @@ static bool cuda_init_once(void) {
     g_cu.h_nvrtc = LoadLibraryA("nvrtc64_120_0.dll");
     g_cu.h_cublas = LoadLibraryA("cublas64_12.dll");
     g_cu.h_cublasLt = LoadLibraryA("cublasLt64_12.dll");
+#else
+    g_cu.h_cuda = dlopen("libcuda.so.1", RTLD_LAZY);
+    if (!g_cu.h_cuda) return false;
+    g_cu.h_nvrtc = dlopen("libnvrtc.so.12", RTLD_LAZY);
+    if (!g_cu.h_nvrtc) g_cu.h_nvrtc = dlopen("libnvrtc.so", RTLD_LAZY);
+    g_cu.h_cublas = dlopen("libcublas.so.12", RTLD_LAZY);
+    if (!g_cu.h_cublas) g_cu.h_cublas = dlopen("libcublas.so", RTLD_LAZY);
+    g_cu.h_cublasLt = dlopen("libcublasLt.so.12", RTLD_LAZY);
+    if (!g_cu.h_cublasLt) g_cu.h_cublasLt = dlopen("libcublasLt.so", RTLD_LAZY);
+#endif
     if (!g_cu.h_nvrtc || !g_cu.h_cublas || !g_cu.h_cublasLt) return false;
 
     LOAD_SYM(g_cu.h_cuda, cuInit, cuInit);
     LOAD_SYM(g_cu.h_cuda, cuDeviceGet, cuDeviceGet);
-    g_cu.cuCtxCreate = (pfn_cuCtxCreate_v2)GetProcAddress(g_cu.h_cuda, "cuCtxCreate_v2");
-    g_cu.cuCtxDestroy = (pfn_cuCtxDestroy_v2)GetProcAddress(g_cu.h_cuda, "cuCtxDestroy_v2");
+    g_cu.cuCtxCreate = (pfn_cuCtxCreate_v2)KRAM_DLSYM(g_cu.h_cuda, "cuCtxCreate_v2");
+    g_cu.cuCtxDestroy = (pfn_cuCtxDestroy_v2)KRAM_DLSYM(g_cu.h_cuda, "cuCtxDestroy_v2");
     LOAD_SYM(g_cu.h_cuda, cuCtxSetCurrent, cuCtxSetCurrent);
-    g_cu.cuMemAlloc = (pfn_cuMemAlloc_v2)GetProcAddress(g_cu.h_cuda, "cuMemAlloc_v2");
-    g_cu.cuMemFree = (pfn_cuMemFree_v2)GetProcAddress(g_cu.h_cuda, "cuMemFree_v2");
-    g_cu.cuMemsetD8 = (pfn_cuMemsetD8_v2)GetProcAddress(g_cu.h_cuda, "cuMemsetD8_v2");
-    g_cu.cuMemcpyHtoD = (pfn_cuMemcpyHtoD_v2)GetProcAddress(g_cu.h_cuda, "cuMemcpyHtoD_v2");
-    g_cu.cuMemcpyDtoH = (pfn_cuMemcpyDtoH_v2)GetProcAddress(g_cu.h_cuda, "cuMemcpyDtoH_v2");
-    g_cu.cuMemcpyHtoDAsync = (pfn_cuMemcpyHtoDAsync_v2)GetProcAddress(g_cu.h_cuda, "cuMemcpyHtoDAsync_v2");
-    g_cu.cuMemcpyDtoHAsync = (pfn_cuMemcpyDtoHAsync_v2)GetProcAddress(g_cu.h_cuda, "cuMemcpyDtoHAsync_v2");
+    g_cu.cuMemAlloc = (pfn_cuMemAlloc_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemAlloc_v2");
+    g_cu.cuMemFree = (pfn_cuMemFree_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemFree_v2");
+    g_cu.cuMemsetD8 = (pfn_cuMemsetD8_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemsetD8_v2");
+    g_cu.cuMemcpyHtoD = (pfn_cuMemcpyHtoD_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemcpyHtoD_v2");
+    g_cu.cuMemcpyDtoH = (pfn_cuMemcpyDtoH_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemcpyDtoH_v2");
+    g_cu.cuMemcpyHtoDAsync = (pfn_cuMemcpyHtoDAsync_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemcpyHtoDAsync_v2");
+    g_cu.cuMemcpyDtoHAsync = (pfn_cuMemcpyDtoHAsync_v2)KRAM_DLSYM(g_cu.h_cuda, "cuMemcpyDtoHAsync_v2");
     LOAD_SYM(g_cu.h_cuda, cuStreamCreate, cuStreamCreate);
-    g_cu.cuStreamDestroy = (pfn_cuStreamDestroy_v2)GetProcAddress(g_cu.h_cuda, "cuStreamDestroy_v2");
+    g_cu.cuStreamDestroy = (pfn_cuStreamDestroy_v2)KRAM_DLSYM(g_cu.h_cuda, "cuStreamDestroy_v2");
     LOAD_SYM(g_cu.h_cuda, cuStreamSynchronize, cuStreamSynchronize);
     LOAD_SYM(g_cu.h_cuda, cuModuleLoadData, cuModuleLoadData);
     LOAD_SYM(g_cu.h_cuda, cuModuleUnload, cuModuleUnload);
     LOAD_SYM(g_cu.h_cuda, cuModuleGetFunction, cuModuleGetFunction);
     LOAD_SYM(g_cu.h_cuda, cuLaunchKernel, cuLaunchKernel);
-    g_cu.cuStreamBeginCapture = (pfn_cuStreamBeginCapture_v2)GetProcAddress(g_cu.h_cuda, "cuStreamBeginCapture_v2");
+    g_cu.cuStreamBeginCapture = (pfn_cuStreamBeginCapture_v2)KRAM_DLSYM(g_cu.h_cuda, "cuStreamBeginCapture_v2");
     LOAD_SYM(g_cu.h_cuda, cuStreamEndCapture, cuStreamEndCapture);
-    g_cu.cuGraphInstantiateWithFlags = (pfn_cuGraphInstantiateWithFlags)GetProcAddress(g_cu.h_cuda, "cuGraphInstantiateWithFlags");
+    g_cu.cuGraphInstantiateWithFlags = (pfn_cuGraphInstantiateWithFlags)KRAM_DLSYM(g_cu.h_cuda, "cuGraphInstantiateWithFlags");
     LOAD_SYM(g_cu.h_cuda, cuGraphLaunch, cuGraphLaunch);
     LOAD_SYM(g_cu.h_cuda, cuGraphDestroy, cuGraphDestroy);
     LOAD_SYM(g_cu.h_cuda, cuGraphExecDestroy, cuGraphExecDestroy);
@@ -843,10 +864,10 @@ static bool cuda_init_once(void) {
     LOAD_SYM(g_cu.h_nvrtc, nvrtcGetProgramLog, nvrtcGetProgramLog);
     LOAD_SYM(g_cu.h_nvrtc, nvrtcDestroyProgram, nvrtcDestroyProgram);
 
-    g_cu.cublasCreate = (pfn_cublasCreate_v2)GetProcAddress(g_cu.h_cublas, "cublasCreate_v2");
-    g_cu.cublasDestroy = (pfn_cublasDestroy_v2)GetProcAddress(g_cu.h_cublas, "cublasDestroy_v2");
-    g_cu.cublasSetStream = (pfn_cublasSetStream_v2)GetProcAddress(g_cu.h_cublas, "cublasSetStream_v2");
-    g_cu.cublasSetAtomicsMode = (pfn_cublasSetAtomicsMode)GetProcAddress(g_cu.h_cublas, "cublasSetAtomicsMode");
+    g_cu.cublasCreate = (pfn_cublasCreate_v2)KRAM_DLSYM(g_cu.h_cublas, "cublasCreate_v2");
+    g_cu.cublasDestroy = (pfn_cublasDestroy_v2)KRAM_DLSYM(g_cu.h_cublas, "cublasDestroy_v2");
+    g_cu.cublasSetStream = (pfn_cublasSetStream_v2)KRAM_DLSYM(g_cu.h_cublas, "cublasSetStream_v2");
+    g_cu.cublasSetAtomicsMode = (pfn_cublasSetAtomicsMode)KRAM_DLSYM(g_cu.h_cublas, "cublasSetAtomicsMode");
     LOAD_SYM(g_cu.h_cublas, cublasGemmEx, cublasGemmEx);
 
     LOAD_SYM(g_cu.h_cublasLt, cublasLtCreate, cublasLtCreate);
@@ -1135,7 +1156,7 @@ static bool ensure_model_loaded(const char *model_spec, int use_fp8) {
 
     double t0 = kram_now_sec();
     char tok_path[600];
-    snprintf(tok_path, sizeof(tok_path), "%s\\tokenizer.json", snap);
+    snprintf(tok_path, sizeof(tok_path), "%s/tokenizer.json", snap);
     if (!bpe_load(tok_path, &g_mod.bpe)) {
         fprintf(stderr, "[KRAM Neural] Failed to load tokenizer: %s\n", tok_path);
         return false;

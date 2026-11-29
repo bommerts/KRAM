@@ -70,7 +70,7 @@ static LRESULT handle_common_ctlcolor(UINT msg, HDC hdc) {
     return 0;
 }
 
-static void draw_seg_button(const DRAWITEMSTRUCT *dis, bool active, COLORREF active_col) {
+static void draw_seg_button_icon(const DRAWITEMSTRUCT *dis, bool active, COLORREF active_col, int icon_id) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     FillRect(hdc, &rc, g_theme.br_window);
@@ -84,8 +84,26 @@ static void draw_seg_button(const DRAWITEMSTRUCT *dis, bool active, COLORREF act
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, fg);
     HGDIOBJ of = SelectObject(hdc, active ? g_theme.font_ui_bold : g_theme.font_ui);
-    DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    if (icon_id > 0) {
+        SIZE tsz = {0};
+        GetTextExtentPoint32W(hdc, txt, (int)wcslen(txt), &tsz);
+        int isz = gui_dpi(15);
+        int gap = gui_dpi(6);
+        int total_w = isz + gap + tsz.cx;
+        int start_x = (rc.left + rc.right - total_w) / 2;
+        int cy = (rc.top + rc.bottom) / 2;
+        gui_draw_vector_icon(hdc, start_x + isz / 2, cy, isz, icon_id, active ? RGB(255, 255, 255) : active_col);
+        RECT tr = { start_x + isz + gap, rc.top, rc.right - gui_dpi(4), rc.bottom };
+        DrawTextW(hdc, txt, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    } else {
+        DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     SelectObject(hdc, of);
+}
+
+static void draw_seg_button(const DRAWITEMSTRUCT *dis, bool active, COLORREF active_col) {
+    draw_seg_button_icon(dis, active, active_col, 0);
 }
 
 static HWND make_label(HWND parent, const wchar_t *txt, int x, int y, int w, int h, bool bold) {
@@ -153,7 +171,7 @@ typedef struct {
 static void pack_update_ext(pack_dlg_state_t *st) {
     wchar_t cur[MAX_PATH * 2];
     GetWindowTextW(st->h_path, cur, MAX_PATH * 2);
-    const wchar_t *new_ext = L".krm";
+    const wchar_t *new_ext = gui_kram_ext_w();
     if (st->cfg->fmt == ARC_FMT_ZIP) new_ext = L".zip";
     else if (st->cfg->fmt == ARC_FMT_RAR) new_ext = L".rar";
     else if (st->cfg->fmt == ARC_FMT_ARJ) new_ext = L".arj";
@@ -198,11 +216,10 @@ static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_hicon_big);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
 
-            make_label(hwnd, L"Add to Archive", 20, 14, 480, 24, true);
-            HWND htitle = FindWindowExW(hwnd, NULL, L"STATIC", L"Add to Archive");
+            HWND htitle = make_label(hwnd, L"Add to Archive", 52, 14, 460, 24, true);
             if (htitle) SendMessageW(htitle, WM_SETFONT, (WPARAM)g_theme.font_ui_title, TRUE);
 
-            make_label(hwnd, st->src_summary, 20, 42, 520, 20, false);
+            make_label(hwnd, st->src_summary, 52, 40, 488, 20, false);
 
             make_label(hwnd, L"Archive Path", 20, 72, 200, 18, true);
             wchar_t wout[MAX_PATH * 2];
@@ -211,7 +228,9 @@ static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             make_btn(hwnd, ID_PACK_BROWSE, L"Browse...", 456, 94, 84, 28);
 
             make_label(hwnd, L"Archive Format", 20, 134, 200, 18, true);
-            make_btn(hwnd, ID_PACK_FMT_KRM, L"KRAM (.krm)", 20,  156, 124, 34);
+            wchar_t kram_lbl[32];
+            swprintf(kram_lbl, 32, L"KRAM (%s)", gui_kram_ext_w());
+            make_btn(hwnd, ID_PACK_FMT_KRM, kram_lbl,       20,  156, 124, 34);
             make_btn(hwnd, ID_PACK_FMT_ZIP, L"ZIP (.zip)",  152, 156, 124, 34);
             make_btn(hwnd, ID_PACK_FMT_RAR, L"RAR5 (.rar)", 284, 156, 124, 34);
             make_btn(hwnd, ID_PACK_FMT_ARJ, L"ARJ (.arj)",  416, 156, 124, 34);
@@ -268,10 +287,12 @@ static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_PAINT: {
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
+            gui_draw_vector_icon(hdc, gui_dpi(33), gui_dpi(32), gui_dpi(24), VICON_ADD, g_theme.accent);
             /* Advisor card */
             RECT card = { gui_dpi(20), gui_dpi(332), gui_dpi(540), gui_dpi(390) };
             gui_fill_round_rect(hdc, &card, gui_dpi(8), g_theme.bg_elevated, g_theme.border);
-            RECT tr = { card.left + gui_dpi(12), card.top + gui_dpi(8), card.right - gui_dpi(12), card.bottom - gui_dpi(8) };
+            gui_draw_vector_icon(hdc, card.left + gui_dpi(19), (card.top + card.bottom) / 2, gui_dpi(17), VICON_INFO, g_theme.info);
+            RECT tr = { card.left + gui_dpi(36), card.top + gui_dpi(8), card.right - gui_dpi(12), card.bottom - gui_dpi(8) };
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, g_theme.text_secondary);
             HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_small);
@@ -290,10 +311,10 @@ static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int id = (int)dis->CtlID;
             if (id == ID_PACK_OK)          gui_draw_button(dis, true, false);
             else if (id == ID_PACK_CANCEL || id == ID_PACK_BROWSE) gui_draw_button(dis, false, false);
-            else if (id == ID_PACK_FMT_KRM) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_KRM, g_theme.badge_krm);
-            else if (id == ID_PACK_FMT_ZIP) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_ZIP, g_theme.badge_zip);
-            else if (id == ID_PACK_FMT_RAR) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_RAR, g_theme.badge_rar);
-            else if (id == ID_PACK_FMT_ARJ) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_ARJ, g_theme.badge_arj);
+            else if (id == ID_PACK_FMT_KRM) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_KRM, g_theme.badge_krm, VICON_ARCHIVE);
+            else if (id == ID_PACK_FMT_ZIP) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_ZIP, g_theme.badge_zip, VICON_ARCHIVE);
+            else if (id == ID_PACK_FMT_RAR) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_RAR, g_theme.badge_rar, VICON_ARCHIVE);
+            else if (id == ID_PACK_FMT_ARJ) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_ARJ, g_theme.badge_arj, VICON_ARCHIVE);
             else if (id == ID_PACK_MODE_FAST)   draw_seg_button(dis, st->cfg->mode == MODE_FAST, g_theme.accent);
             else if (id == ID_PACK_MODE_BAL)    draw_seg_button(dis, st->cfg->mode == MODE_BALANCED, g_theme.accent);
             else if (id == ID_PACK_MODE_MAX)    draw_seg_button(dis, st->cfg->mode == MODE_MAX, g_theme.accent);
@@ -317,7 +338,7 @@ static LRESULT CALLBACK pack_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 memset(&ofn, 0, sizeof(ofn));
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = hwnd;
-                ofn.lpstrFilter = L"KRAM Archive (*.krm)\0*.krm\0ZIP Archive (*.zip)\0*.zip\0RAR5 Archive (*.rar)\0*.rar\0ARJ Archive (*.arj)\0*.arj\0All Files (*.*)\0*.*\0";
+                ofn.lpstrFilter = L"KRAM Archive (*.kram;*.krm)\0*.kram;*.krm\0ZIP Archive (*.zip)\0*.zip\0RAR5 Archive (*.rar)\0*.rar\0ARJ Archive (*.arj)\0*.arj\0All Files (*.*)\0*.*\0";
                 ofn.nFilterIndex = (DWORD)st->cfg->fmt;
                 ofn.lpstrFile = fbuf;
                 ofn.nMaxFile = MAX_PATH * 2;
@@ -415,13 +436,13 @@ static LRESULT CALLBACK ext_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_hicon_big);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
 
-            HWND ht = make_label(hwnd, L"Extract Archive", 20, 14, 480, 24, true);
+            HWND ht = make_label(hwnd, L"Extract Archive", 52, 14, 448, 24, true);
             SendMessageW(ht, WM_SETFONT, (WPARAM)g_theme.font_ui_title, TRUE);
 
             wchar_t wname[256], wsub[320];
             gui_a2w(kram_get_basename(st->archive_path), wname, 256);
             swprintf(wsub, 320, L"Archive: %s", wname);
-            make_label(hwnd, wsub, 20, 42, 480, 20, false);
+            make_label(hwnd, wsub, 52, 40, 448, 20, false);
 
             make_label(hwnd, L"Destination Folder", 20, 74, 240, 18, true);
             wchar_t wdir[MAX_PATH * 2];
@@ -440,6 +461,13 @@ static LRESULT CALLBACK ext_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             RECT rc; GetClientRect(hwnd, &rc);
             FillRect((HDC)wp, &rc, g_theme.br_window);
             return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            gui_draw_vector_icon(hdc, gui_dpi(33), gui_dpi(32), gui_dpi(24), VICON_EXTRACT, g_theme.success);
+            EndPaint(hwnd, &ps);
+            return 0;
         }
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT:
@@ -461,14 +489,11 @@ static LRESULT CALLBACK ext_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 int bsz = gui_dpi(18);
                 int by = (rc.top + rc.bottom - bsz) / 2;
                 RECT box = { rc.left, by, rc.left + bsz, by + bsz };
-                gui_fill_round_rect(hdc, &box, gui_dpi(4), chk ? g_theme.accent : g_theme.bg_input,
+                gui_fill_round_rect(hdc, &box, gui_dpi(5), chk ? g_theme.accent : g_theme.bg_input,
                                     chk ? g_theme.accent : g_theme.border_strong);
                 if (chk) {
-                    SetBkMode(hdc, TRANSPARENT);
-                    SetTextColor(hdc, RGB(255, 255, 255));
-                    HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_bold);
-                    DrawTextW(hdc, L"\u2713", -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    SelectObject(hdc, of);
+                    gui_draw_vector_icon(hdc, (box.left + box.right) / 2, (box.top + box.bottom) / 2,
+                                         gui_dpi(13), VICON_CHECK, RGB(255, 255, 255));
                 }
                 RECT tr = { box.right + gui_dpi(10), rc.top, rc.right, rc.bottom };
                 SetBkMode(hdc, TRANSPARENT);
@@ -556,7 +581,7 @@ static void conv_update_ext(conv_dlg_state_t *st) {
     GetWindowTextW(st->h_path, cur, MAX_PATH * 2);
     const wchar_t *ext = (st->cfg->fmt == ARC_FMT_ZIP) ? L".zip" :
                          (st->cfg->fmt == ARC_FMT_RAR) ? L".rar" :
-                         (st->cfg->fmt == ARC_FMT_ARJ) ? L".arj" : L".krm";
+                         (st->cfg->fmt == ARC_FMT_ARJ) ? L".arj" : gui_kram_ext_w();
     wchar_t *dot = wcsrchr(cur, L'.');
     wchar_t *sl = wcsrchr(cur, L'\\');
     if (dot && (!sl || dot > sl)) *dot = 0;
@@ -574,15 +599,17 @@ static LRESULT CALLBACK conv_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_hicon_big);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
 
-            HWND ht = make_label(hwnd, L"Convert / Shrink Archive", 20, 14, 480, 24, true);
+            HWND ht = make_label(hwnd, L"Convert / Shrink Archive", 52, 14, 448, 24, true);
             SendMessageW(ht, WM_SETFONT, (WPARAM)g_theme.font_ui_title, TRUE);
             wchar_t wn[256], ws[320];
             gui_a2w(kram_get_basename(st->src_archive), wn, 256);
             swprintf(ws, 320, L"Source: %s", wn);
-            make_label(hwnd, ws, 20, 42, 480, 20, false);
+            make_label(hwnd, ws, 52, 40, 448, 20, false);
 
             make_label(hwnd, L"Target Format", 20, 74, 200, 18, true);
-            make_btn(hwnd, ID_CONV_KRM, L"KRAM (.krm)", 20,  96, 114, 34);
+            wchar_t kram_lbl[32];
+            swprintf(kram_lbl, 32, L"KRAM (%s)", gui_kram_ext_w());
+            make_btn(hwnd, ID_CONV_KRM, kram_lbl,       20,  96, 114, 34);
             make_btn(hwnd, ID_CONV_ZIP, L"ZIP (.zip)",  142, 96, 114, 34);
             make_btn(hwnd, ID_CONV_RAR, L"RAR5 (.rar)", 264, 96, 114, 34);
             make_btn(hwnd, ID_CONV_ARJ, L"ARJ (.arj)",  386, 96, 114, 34);
@@ -607,6 +634,13 @@ static LRESULT CALLBACK conv_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             FillRect((HDC)wp, &rc, g_theme.br_window);
             return 1;
         }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            gui_draw_vector_icon(hdc, gui_dpi(33), gui_dpi(32), gui_dpi(24), VICON_CONVERT, g_theme.badge_krm);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORBTN:
@@ -616,10 +650,10 @@ static LRESULT CALLBACK conv_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int id = (int)dis->CtlID;
             if (id == ID_CONV_OK) gui_draw_button(dis, true, false);
             else if (id == ID_CONV_CANCEL || id == ID_CONV_BROWSE) gui_draw_button(dis, false, false);
-            else if (id == ID_CONV_KRM) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_KRM, g_theme.badge_krm);
-            else if (id == ID_CONV_ZIP) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_ZIP, g_theme.badge_zip);
-            else if (id == ID_CONV_RAR) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_RAR, g_theme.badge_rar);
-            else if (id == ID_CONV_ARJ) draw_seg_button(dis, st->cfg->fmt == ARC_FMT_ARJ, g_theme.badge_arj);
+            else if (id == ID_CONV_KRM) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_KRM, g_theme.badge_krm, VICON_ARCHIVE);
+            else if (id == ID_CONV_ZIP) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_ZIP, g_theme.badge_zip, VICON_ARCHIVE);
+            else if (id == ID_CONV_RAR) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_RAR, g_theme.badge_rar, VICON_ARCHIVE);
+            else if (id == ID_CONV_ARJ) draw_seg_button_icon(dis, st->cfg->fmt == ARC_FMT_ARJ, g_theme.badge_arj, VICON_ARCHIVE);
             else if (id == ID_CONV_FAST) draw_seg_button(dis, st->cfg->mode == MODE_FAST, g_theme.accent);
             else if (id == ID_CONV_BAL)  draw_seg_button(dis, st->cfg->mode == MODE_BALANCED, g_theme.accent);
             else if (id == ID_CONV_MAX)  draw_seg_button(dis, st->cfg->mode == MODE_MAX, g_theme.accent);
@@ -640,7 +674,7 @@ static LRESULT CALLBACK conv_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 OPENFILENAMEW ofn = {0};
                 ofn.lStructSize = sizeof(ofn);
                 ofn.hwndOwner = hwnd;
-                ofn.lpstrFilter = L"KRAM (*.krm)\0*.krm\0ZIP (*.zip)\0*.zip\0RAR5 (*.rar)\0*.rar\0ARJ (*.arj)\0*.arj\0";
+                ofn.lpstrFilter = L"KRAM (*.kram;*.krm)\0*.kram;*.krm\0ZIP (*.zip)\0*.zip\0RAR5 (*.rar)\0*.rar\0ARJ (*.arj)\0*.arj\0";
                 ofn.lpstrFile = fbuf;
                 ofn.nMaxFile = MAX_PATH * 2;
                 ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
@@ -824,19 +858,24 @@ static LRESULT CALLBACK prog_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             FillRect(mem, &rc, g_theme.br_window);
             SetBkMode(mem, TRANSPARENT);
 
-            /* Heading */
+            /* Heading + crisp status icon / animated spinner */
             const wchar_t *head = L"Working...";
             if (!st->finished) {
                 if (st->task->kind == OP_PACK_MULTI) head = L"Compressing Archive...";
                 else if (st->task->kind == OP_UNPACK) head = L"Extracting Archive...";
                 else if (st->task->kind == OP_VERIFY) head = L"Verifying Archive Integrity...";
                 else head = L"Converting Archive...";
+                gui_draw_spinner(mem, gui_dpi(32), gui_dpi(29), gui_dpi(22),
+                                 (float)((st->anim_tick * 12) % 360), g_theme.accent);
             } else {
                 head = st->task->ok ? L"Operation Complete" : L"Operation Failed";
+                gui_draw_vector_icon(mem, gui_dpi(32), gui_dpi(29), gui_dpi(22),
+                                     st->task->ok ? VICON_CHECK_CIRCLE : VICON_ERROR_CIRCLE,
+                                     st->task->ok ? g_theme.success : g_theme.danger);
             }
             SetTextColor(mem, st->finished ? (st->task->ok ? g_theme.success : g_theme.danger) : g_theme.text_primary);
             HGDIOBJ of = SelectObject(mem, g_theme.font_ui_title);
-            RECT hr = { gui_dpi(20), gui_dpi(16), rc.right - gui_dpi(20), gui_dpi(42) };
+            RECT hr = { gui_dpi(50), gui_dpi(16), rc.right - gui_dpi(20), gui_dpi(42) };
             DrawTextW(mem, head, -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             /* Target path subtitle */
@@ -1147,14 +1186,16 @@ static LRESULT CALLBACK info_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             gui_format_size(l->archive_bytes, warc, 64);
             gui_format_size(l->dedup_saved_bytes, wdedup, 64);
 
-            HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_title);
-            SetTextColor(hdc, g_theme.text_primary);
-            RECT tr = { gui_dpi(20), gui_dpi(16), gui_dpi(420), gui_dpi(42) };
-            DrawTextW(hdc, wname, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
             COLORREF bcol = (l->fmt == ARC_FMT_KRM) ? g_theme.badge_krm :
                             (l->fmt == ARC_FMT_ZIP) ? g_theme.badge_zip :
                             (l->fmt == ARC_FMT_RAR) ? g_theme.badge_rar : g_theme.badge_arj;
+            gui_draw_vector_icon(hdc, gui_dpi(32), gui_dpi(29), gui_dpi(22), VICON_ARCHIVE, bcol);
+
+            HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_title);
+            SetTextColor(hdc, g_theme.text_primary);
+            RECT tr = { gui_dpi(50), gui_dpi(16), gui_dpi(424), gui_dpi(42) };
+            DrawTextW(hdc, wname, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
             RECT pill = { gui_dpi(435), gui_dpi(18), gui_dpi(540), gui_dpi(40) };
             gui_draw_pill(hdc, &pill, wfmt, bcol, RGB(255, 255, 255));
 
@@ -1277,19 +1318,150 @@ void gui_show_info_dialog(HWND owner, const char *archive_path, const kram_arc_l
 }
 
 /* ============================================================================
- * 7. Settings: Theme (System/Light/Dark) + Windows Explorer Shell Context Menus
+ * 7. Settings: Theme, Default Extension (.kram/.krm), Auto-Update & Shell Menus
  * ============================================================================ */
+#define WM_KRAM_SET_UPD_MSG (WM_APP + 21)
+
 enum {
     ID_SET_TH_SYS = 1601, ID_SET_TH_LIGHT, ID_SET_TH_DARK,
-    ID_SET_REG, ID_SET_UNREG, ID_SET_CLOSE
+    ID_SET_EXT_KRAM, ID_SET_EXT_KRM,
+    ID_SET_UPD_ON, ID_SET_UPD_OFF, ID_SET_UPD_CHECK,
+    ID_SET_KEEP_ASSOC, ID_SET_REG, ID_SET_UNREG, ID_SET_CLOSE
 };
+
+enum {
+    SET_STATUS_INFO = 0,
+    SET_STATUS_OK,
+    SET_STATUS_WARN,
+    SET_STATUS_ERR
+};
+
+typedef struct {
+    int     status_kind;
+    bool    finished;
+    bool    launch_install;
+    wchar_t msg[320];
+    wchar_t installer_path[MAX_PATH * 2];
+} settings_upd_ev_t;
+
+typedef struct {
+    HWND dlg;
+} settings_upd_job_t;
 
 typedef struct {
     HWND owner;
     void (*on_theme_changed)(HWND main_hwnd);
-    wchar_t status_msg[256];
+    HWND h_reg, h_unreg, h_keep_assoc, h_upd_check;
+    gui_shell_status_t shell_status;
+    bool keep_krm_assoc;
+    bool upd_busy;
+    wchar_t status_msg[320];
+    int status_kind;
     bool done;
 } settings_dlg_state_t;
+
+static void post_upd_ev(HWND dlg, int kind, bool finished, bool launch,
+                        const wchar_t *msg, const wchar_t *inst_path) {
+    settings_upd_ev_t *ev = (settings_upd_ev_t *)calloc(1, sizeof(settings_upd_ev_t));
+    if (!ev) return;
+    ev->status_kind = kind;
+    ev->finished = finished;
+    ev->launch_install = launch;
+    if (msg) wcsncpy(ev->msg, msg, 319);
+    if (inst_path) wcsncpy(ev->installer_path, inst_path, MAX_PATH * 2 - 1);
+    if (!IsWindow(dlg) || !PostMessageW(dlg, WM_KRAM_SET_UPD_MSG, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+}
+
+static DWORD WINAPI settings_upd_worker(LPVOID arg) {
+    settings_upd_job_t *job = (settings_upd_job_t *)arg;
+    HWND dlg = job->dlg;
+    free(job);
+
+    gui_update_info_t info;
+    if (!gui_updater_check(&info)) {
+        wchar_t we[256], msg[320];
+        gui_a2w(info.error[0] ? info.error : "Could not check GitHub for updates.", we, 256);
+        swprintf(msg, 320, L"Update check failed: %s", we);
+        post_upd_ev(dlg, SET_STATUS_WARN, true, false, msg, NULL);
+        return 0;
+    }
+
+    if (!info.update_available) {
+        wchar_t wcur[32], wlat[64], msg[320];
+        gui_a2w(KRAM_APP_VERSION, wcur, 32);
+        gui_a2w(info.latest_version, wlat, 64);
+        swprintf(msg, 320, L"KRAM v%s is up to date (latest GitHub release: v%s).", wcur, wlat);
+        post_upd_ev(dlg, SET_STATUS_OK, true, false, msg, NULL);
+        return 0;
+    }
+
+    if (!info.has_installer_asset) {
+        wchar_t wlat[64], msg[320];
+        gui_a2w(info.latest_version, wlat, 64);
+        swprintf(msg, 320, L"KRAM v%s is available on GitHub, but no Windows installer asset was attached.", wlat);
+        post_upd_ev(dlg, SET_STATUS_WARN, true, false, msg, NULL);
+        return 0;
+    }
+
+    wchar_t wlat[64], msg[320];
+    gui_a2w(info.latest_version, wlat, 64);
+    swprintf(msg, 320, L"New version KRAM v%s found! Downloading installer from GitHub...", wlat);
+    post_upd_ev(dlg, SET_STATUS_INFO, false, false, msg, NULL);
+
+    wchar_t inst_path[MAX_PATH * 2] = {0};
+    char dl_err[256] = {0};
+    if (!gui_updater_download(&info, inst_path, MAX_PATH * 2, dl_err, sizeof(dl_err))) {
+        wchar_t we[256];
+        gui_a2w(dl_err[0] ? dl_err : "Download failed.", we, 256);
+        swprintf(msg, 320, L"Failed downloading KRAM v%s: %s", wlat, we);
+        post_upd_ev(dlg, SET_STATUS_ERR, true, false, msg, NULL);
+        return 0;
+    }
+
+    swprintf(msg, 320, L"Installing KRAM v%s... KRAM will restart automatically.", wlat);
+    post_upd_ev(dlg, SET_STATUS_OK, true, true, msg, inst_path);
+    return 0;
+}
+
+static void settings_sync_shell_ui(HWND hwnd, settings_dlg_state_t *st) {
+    gui_shell_get_status(&st->shell_status);
+    bool has_menus = st->shell_status.modern_menu || st->shell_status.classic_menu;
+    bool fully_installed = st->shell_status.modern_menu && st->shell_status.classic_menu && st->shell_status.krm_assoc;
+    bool can_remove = has_menus || (!st->keep_krm_assoc && st->shell_status.krm_assoc);
+
+    if (st->h_reg) {
+        SetWindowTextW(st->h_reg, fully_installed ? L"Reinstall Context Menus" : L"Install Context Menus");
+    }
+    if (st->h_unreg) {
+        SetWindowTextW(st->h_unreg,
+                       (!has_menus && !st->keep_krm_assoc && st->shell_status.krm_assoc)
+                           ? L"Remove File Assoc"
+                           : L"Remove Context Menus");
+        EnableWindow(st->h_unreg, can_remove ? TRUE : FALSE);
+    }
+    if (st->h_upd_check) {
+        SetWindowTextW(st->h_upd_check, st->upd_busy ? L"Checking..." : L"Check for Updates");
+        EnableWindow(st->h_upd_check, st->upd_busy ? FALSE : TRUE);
+    }
+    RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+    if (st->owner) InvalidateRect(st->owner, NULL, TRUE);
+}
+
+static void draw_status_chip(HDC hdc, const RECT *rc, const wchar_t *label, bool active) {
+    gui_fill_round_rect(hdc, rc, gui_dpi(6), g_theme.bg_input, active ? g_theme.success : g_theme.border);
+    int cy = (rc->top + rc->bottom) / 2;
+    gui_draw_vector_icon(hdc, rc->left + gui_dpi(13), cy, gui_dpi(14),
+                         active ? VICON_CHECK_CIRCLE : VICON_ERROR_CIRCLE,
+                         active ? g_theme.success : g_theme.text_muted);
+    RECT tr = { rc->left + gui_dpi(26), rc->top, rc->right - gui_dpi(6), rc->bottom };
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, active ? g_theme.text_primary : g_theme.text_muted);
+    HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_small);
+    DrawTextW(hdc, label, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    SelectObject(hdc, of);
+}
 
 static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     settings_dlg_state_t *st = (settings_dlg_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -1301,13 +1473,24 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_hicon_big);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
 
-            make_btn(hwnd, ID_SET_TH_SYS,   L"System (Auto)", 20,  74, 158, 36);
-            make_btn(hwnd, ID_SET_TH_LIGHT, L"Light Mode",    187, 74, 158, 36);
-            make_btn(hwnd, ID_SET_TH_DARK,  L"Dark Mode",     354, 74, 158, 36);
+            make_btn(hwnd, ID_SET_TH_SYS,   L"System (Auto)", 20,  70, 172, 34);
+            make_btn(hwnd, ID_SET_TH_LIGHT, L"Light Mode",    204, 70, 172, 34);
+            make_btn(hwnd, ID_SET_TH_DARK,  L"Dark Mode",     388, 70, 172, 34);
 
-            make_btn(hwnd, ID_SET_REG,   L"Install Right-Click Menus", 20,  296, 234, 36);
-            make_btn(hwnd, ID_SET_UNREG, L"Remove Menus",              266, 296, 136, 36);
-            make_btn(hwnd, ID_SET_CLOSE, L"Done",                      420, 296, 92,  36);
+            make_btn(hwnd, ID_SET_EXT_KRAM, L".kram  (Default)", 20,  140, 264, 34);
+            make_btn(hwnd, ID_SET_EXT_KRM,  L".krm  (Short)",    296, 140, 264, 34);
+
+            make_btn(hwnd, ID_SET_UPD_ON,   L"On (Auto-Install)", 20,  210, 174, 34);
+            make_btn(hwnd, ID_SET_UPD_OFF,  L"Off (Manual)",      204, 210, 152, 34);
+            st->h_upd_check = make_btn(hwnd, ID_SET_UPD_CHECK, L"Check for Updates", 368, 210, 192, 34);
+
+            st->h_keep_assoc = make_btn(hwnd, ID_SET_KEEP_ASSOC, L"", 20, 434, 540, 28);
+
+            st->h_reg   = make_btn(hwnd, ID_SET_REG,   L"Install Context Menus", 20,  472, 206, 36);
+            st->h_unreg = make_btn(hwnd, ID_SET_UNREG, L"Remove Context Menus",  238, 472, 208, 36);
+            make_btn(hwnd, ID_SET_CLOSE, L"Done", 458, 472, 102, 36);
+
+            settings_sync_shell_ui(hwnd, st);
             return 0;
         }
         case WM_ERASEBKGND: {
@@ -1320,43 +1503,90 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             HDC hdc = BeginPaint(hwnd, &ps);
             SetBkMode(hdc, TRANSPARENT);
 
+            gui_draw_vector_icon(hdc, gui_dpi(32), gui_dpi(28), gui_dpi(22), VICON_SETTINGS, g_theme.accent);
             HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_title);
             SetTextColor(hdc, g_theme.text_primary);
-            RECT r1 = { gui_dpi(20), gui_dpi(16), gui_dpi(512), gui_dpi(42) };
-            DrawTextW(hdc, L"Appearance & Windows Explorer Integration", -1, &r1, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+            RECT r1 = { gui_dpi(50), gui_dpi(15), gui_dpi(460), gui_dpi(41) };
+            DrawTextW(hdc, L"Settings", -1, &r1, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
+            wchar_t wver[32], wvp[40];
+            gui_a2w(KRAM_APP_VERSION, wver, 32);
+            swprintf(wvp, 40, L"v%s", wver);
+            RECT vpill = { gui_dpi(486), gui_dpi(17), gui_dpi(560), gui_dpi(39) };
+            gui_draw_pill(hdc, &vpill, wvp, g_theme.badge_krm, RGB(255, 255, 255));
+
+            /* Section 1: Theme */
             SelectObject(hdc, g_theme.font_ui_bold);
-            RECT r2 = { gui_dpi(20), gui_dpi(50), gui_dpi(512), gui_dpi(70) };
-            DrawTextW(hdc, L"Window Theme (applies to every KRAM window & dialog)", -1, &r2, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+            SetTextColor(hdc, g_theme.text_primary);
+            RECT r2 = { gui_dpi(20), gui_dpi(48), gui_dpi(560), gui_dpi(66) };
+            DrawTextW(hdc, L"Window Theme", -1, &r2, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
-            /* Explorer Integration Card */
+            /* Section 2: Default Extension */
+            RECT r_ext = { gui_dpi(20), gui_dpi(118), gui_dpi(310), gui_dpi(136) };
+            DrawTextW(hdc, L"Default KRAM Archive Extension", -1, &r_ext, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(hdc, g_theme.font_ui_small);
+            SetTextColor(hdc, g_theme.text_muted);
+            RECT r_exth = { gui_dpi(310), gui_dpi(118), gui_dpi(560), gui_dpi(136) };
+            DrawTextW(hdc, L"Used for new archives & Explorer menus", -1, &r_exth, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            /* Section 3: Auto-Update */
             SelectObject(hdc, g_theme.font_ui_bold);
-            RECT r3 = { gui_dpi(20), gui_dpi(128), gui_dpi(340), gui_dpi(150) };
-            DrawTextW(hdc, L"Windows Explorer Right-Click Context Menus", -1, &r3, DT_LEFT | DT_SINGLELINE);
+            SetTextColor(hdc, g_theme.text_primary);
+            RECT r_upd = { gui_dpi(20), gui_dpi(188), gui_dpi(560), gui_dpi(206) };
+            DrawTextW(hdc, L"Automatic Updates  (github.com/bommerts/KRAM)", -1, &r_upd, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
-            bool installed = gui_shell_is_registered();
-            RECT pill = { gui_dpi(376), gui_dpi(126), gui_dpi(512), gui_dpi(148) };
-            gui_draw_pill(hdc, &pill, installed ? L"INSTALLED" : L"NOT INSTALLED",
-                          installed ? g_theme.success : g_theme.warning, RGB(255, 255, 255));
+            /* Section 4: Explorer Context Menus */
+            RECT r3 = { gui_dpi(20), gui_dpi(260), gui_dpi(390), gui_dpi(280) };
+            DrawTextW(hdc, L"Windows Explorer Context Menus", -1, &r3, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
-            RECT card = { gui_dpi(20), gui_dpi(156), gui_dpi(512), gui_dpi(282) };
+            const gui_shell_status_t *sh = &st->shell_status;
+            const wchar_t *pill_txt = (sh->modern_menu && sh->classic_menu) ? L"INSTALLED" :
+                                      sh->modern_menu ? L"WIN11 ONLY" :
+                                      sh->classic_menu ? L"CLASSIC ONLY" : L"NOT INSTALLED";
+            COLORREF pill_col = (sh->modern_menu && sh->classic_menu) ? g_theme.success :
+                                (sh->modern_menu || sh->classic_menu) ? g_theme.info : g_theme.warning;
+            RECT pill = { gui_dpi(400), gui_dpi(258), gui_dpi(560), gui_dpi(280) };
+            gui_draw_pill(hdc, &pill, pill_txt, pill_col, RGB(255, 255, 255));
+
+            RECT card = { gui_dpi(20), gui_dpi(286), gui_dpi(560), gui_dpi(424) };
             gui_fill_round_rect(hdc, &card, gui_dpi(8), g_theme.bg_elevated, g_theme.border);
+
+            /* Live component status chips */
+            RECT c0 = { card.left + gui_dpi(12),  card.top + gui_dpi(10), card.left + gui_dpi(178), card.top + gui_dpi(36) };
+            RECT c1 = { card.left + gui_dpi(187), card.top + gui_dpi(10), card.left + gui_dpi(353), card.top + gui_dpi(36) };
+            RECT c2 = { card.left + gui_dpi(362), card.top + gui_dpi(10), card.left + gui_dpi(528), card.top + gui_dpi(36) };
+            draw_status_chip(hdc, &c0, L"Win11 Top-Level",   sh->modern_menu);
+            draw_status_chip(hdc, &c1, L"Classic Menu",      sh->classic_menu);
+            draw_status_chip(hdc, &c2, L".kram/.krm Assoc",  sh->krm_assoc);
+
+            HPEN div_pen = CreatePen(PS_SOLID, 1, g_theme.border);
+            HGDIOBJ op = SelectObject(hdc, div_pen);
+            MoveToEx(hdc, card.left + gui_dpi(12), card.top + gui_dpi(46), NULL);
+            LineTo(hdc, card.right - gui_dpi(12), card.top + gui_dpi(46));
+            SelectObject(hdc, op);
+            DeleteObject(div_pen);
+
             SelectObject(hdc, g_theme.font_ui_small);
             SetTextColor(hdc, g_theme.text_secondary);
-            RECT cr = { card.left + gui_dpi(12), card.top + gui_dpi(10), card.right - gui_dpi(12), card.bottom - gui_dpi(10) };
-            const wchar_t *desc =
-                L"\u2022 Windows 11 Top-Level Menu (above 'Show more options') + Classic Menu:\n"
-                L"\u2022 Right-click ANY file(s) or folder -> KRAM >\n"
-                L"    Add to archive..., Add to \"<name>.krm\", \"<name>.zip\", \"<name>.rar\", \"<name>.arj\"\n"
-                L"\u2022 Right-click .krm / .zip / .rar / .arj -> KRAM >\n"
-                L"    Open with KRAM, Extract files..., Extract Here, Extract to \"<name>\\\", Test, Shrink to .krm\n"
-                L"\u2022 Registers per-user (Sparse Package + HKCU) — no Admin elevation required.";
-            DrawTextW(hdc, desc, -1, &cr, DT_LEFT | DT_WORDBREAK);
+            RECT cr = { card.left + gui_dpi(12), card.top + gui_dpi(54), card.right - gui_dpi(12), card.bottom - gui_dpi(8) };
+            wchar_t desc[512];
+            swprintf(desc, 512,
+                L"\u2022 Right-click files or folders -> KRAM > Add to archive..., %s, .zip, .rar, .arj\n"
+                L"\u2022 Right-click .kram / .krm / .zip / .rar / .arj -> Open, Extract, Test, Shrink to %s\n"
+                L"\u2022 Registers per-user (Win11 Sparse Package + HKCU) — no Admin elevation needed.\n"
+                L"\u2022 Click \"Remove Context Menus\" below to cleanly unregister Explorer right-click entries.",
+                gui_kram_ext_w(), gui_kram_ext_w());
+            DrawTextW(hdc, desc, -1, &cr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             if (st->status_msg[0]) {
-                RECT sm = { gui_dpi(20), gui_dpi(342), gui_dpi(512), gui_dpi(364) };
-                SetTextColor(hdc, g_theme.info);
-                DrawTextW(hdc, st->status_msg, -1, &sm, DT_LEFT | DT_SINGLELINE);
+                RECT sm = { gui_dpi(20), gui_dpi(518), gui_dpi(560), gui_dpi(564) };
+                COLORREF sc = g_theme.info;
+                if (st->status_kind == SET_STATUS_OK)        sc = g_theme.success;
+                else if (st->status_kind == SET_STATUS_WARN) sc = g_theme.warning;
+                else if (st->status_kind == SET_STATUS_ERR)  sc = g_theme.danger;
+                SelectObject(hdc, g_theme.font_ui_small);
+                SetTextColor(hdc, sc);
+                DrawTextW(hdc, st->status_msg, -1, &sm, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
             }
 
             SelectObject(hdc, of);
@@ -1366,13 +1596,65 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         case WM_DRAWITEM: {
             const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
             int id = (int)dis->CtlID;
-            if (id == ID_SET_TH_SYS)   draw_seg_button(dis, g_theme_mode == GUI_THEME_SYSTEM, g_theme.accent);
-            else if (id == ID_SET_TH_LIGHT) draw_seg_button(dis, g_theme_mode == GUI_THEME_LIGHT, g_theme.accent);
-            else if (id == ID_SET_TH_DARK)  draw_seg_button(dis, g_theme_mode == GUI_THEME_DARK, g_theme.accent);
+            if (id == ID_SET_TH_SYS)        draw_seg_button_icon(dis, g_theme_mode == GUI_THEME_SYSTEM, g_theme.accent, VICON_THEME);
+            else if (id == ID_SET_TH_LIGHT) draw_seg_button_icon(dis, g_theme_mode == GUI_THEME_LIGHT,  g_theme.warning, VICON_THEME_LIGHT);
+            else if (id == ID_SET_TH_DARK)  draw_seg_button_icon(dis, g_theme_mode == GUI_THEME_DARK,   g_theme.badge_krm, VICON_THEME_DARK);
+            else if (id == ID_SET_EXT_KRAM) draw_seg_button_icon(dis, g_default_ext == GUI_EXT_KRAM,    g_theme.badge_krm, VICON_ARCHIVE);
+            else if (id == ID_SET_EXT_KRM)  draw_seg_button_icon(dis, g_default_ext == GUI_EXT_KRM,     g_theme.badge_krm, VICON_ARCHIVE);
+            else if (id == ID_SET_UPD_ON)   draw_seg_button_icon(dis, g_auto_update,                    g_theme.success, VICON_CHECK_CIRCLE);
+            else if (id == ID_SET_UPD_OFF)  draw_seg_button(dis, !g_auto_update, g_theme.text_muted);
+            else if (id == ID_SET_UPD_CHECK) gui_draw_button(dis, false, false);
+            else if (id == ID_SET_KEEP_ASSOC) {
+                HDC hdc = dis->hDC;
+                RECT rc = dis->rcItem;
+                FillRect(hdc, &rc, g_theme.br_window);
+                int bsz = gui_dpi(18);
+                int by = (rc.top + rc.bottom - bsz) / 2;
+                RECT box = { rc.left, by, rc.left + bsz, by + bsz };
+                gui_fill_round_rect(hdc, &box, gui_dpi(5),
+                                    st->keep_krm_assoc ? g_theme.accent : g_theme.bg_input,
+                                    st->keep_krm_assoc ? g_theme.accent : g_theme.border_strong);
+                if (st->keep_krm_assoc) {
+                    gui_draw_vector_icon(hdc, (box.left + box.right) / 2, (box.top + box.bottom) / 2,
+                                         gui_dpi(13), VICON_CHECK, RGB(255, 255, 255));
+                }
+                RECT tr = { box.right + gui_dpi(10), rc.top, rc.right, rc.bottom };
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, g_theme.text_primary);
+                HGDIOBJ of = SelectObject(hdc, g_theme.font_ui);
+                DrawTextW(hdc, L"Keep .kram / .krm file associations when removing context menus",
+                          -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                SelectObject(hdc, of);
+            }
             else if (id == ID_SET_REG)   gui_draw_button(dis, true, false);
-            else if (id == ID_SET_UNREG) gui_draw_button(dis, false, false);
+            else if (id == ID_SET_UNREG) gui_draw_danger_button(dis, false);
             else gui_draw_button(dis, false, false);
             return TRUE;
+        }
+        case WM_KRAM_SET_UPD_MSG: {
+            settings_upd_ev_t *ev = (settings_upd_ev_t *)lp;
+            if (!ev) return 0;
+            if (!st || st->done) { free(ev); return 0; }
+            wcsncpy(st->status_msg, ev->msg, 319);
+            st->status_msg[319] = 0;
+            st->status_kind = ev->status_kind;
+            if (ev->finished) st->upd_busy = false;
+
+            if (ev->launch_install && ev->installer_path[0]) {
+                char lerr[256] = {0};
+                if (gui_updater_launch_installer(ev->installer_path, lerr, sizeof(lerr))) {
+                    free(ev);
+                    st->done = true;
+                    if (st->owner) PostMessageW(st->owner, WM_CLOSE, 0, 0);
+                    return 0;
+                } else {
+                    gui_a2w(lerr[0] ? lerr : "Failed to launch downloaded update installer.", st->status_msg, 320);
+                    st->status_kind = SET_STATUS_ERR;
+                }
+            }
+            free(ev);
+            settings_sync_shell_ui(hwnd, st);
+            return 0;
         }
         case WM_COMMAND: {
             int id = LOWORD(wp);
@@ -1383,23 +1665,81 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 gui_theme_apply_mode(nm, g_theme.dpi);
                 gui_theme_apply_window(hwnd);
                 if (st->on_theme_changed && st->owner) st->on_theme_changed(st->owner);
-                swprintf(st->status_msg, 256, L"Theme switched to %s (%s).",
+                swprintf(st->status_msg, 320, L"Theme switched to %s (%s).",
                          gui_theme_mode_label(nm), g_theme.is_dark ? L"Dark" : L"Light");
-                InvalidateRect(hwnd, NULL, TRUE);
+                st->status_kind = SET_STATUS_INFO;
                 RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
-            } else if (id == ID_SET_REG) {
-                char err[256] = {0};
-                if (gui_shell_register(err, sizeof(err))) {
-                    wcscpy(st->status_msg, L"Explorer right-click menus & .krm association installed!");
-                } else {
-                    gui_a2w(err, st->status_msg, 256);
+            } else if (id == ID_SET_EXT_KRAM || id == ID_SET_EXT_KRM) {
+                gui_default_ext_t ne = (id == ID_SET_EXT_KRM) ? GUI_EXT_KRM : GUI_EXT_KRAM;
+                gui_pref_save_default_ext(ne);
+                gui_shell_refresh_classic_menus();
+                swprintf(st->status_msg, 320, L"Default KRAM archive extension set to %s.", gui_kram_ext_w());
+                st->status_kind = SET_STATUS_OK;
+                settings_sync_shell_ui(hwnd, st);
+            } else if (id == ID_SET_UPD_ON || id == ID_SET_UPD_OFF) {
+                bool on = (id == ID_SET_UPD_ON);
+                gui_pref_save_auto_update(on);
+                wcscpy(st->status_msg, on
+                    ? L"Auto-update enabled — KRAM will detect & install new GitHub releases automatically."
+                    : L"Auto-update disabled — use 'Check for Updates' to check manually.");
+                st->status_kind = SET_STATUS_INFO;
+                settings_sync_shell_ui(hwnd, st);
+            } else if (id == ID_SET_UPD_CHECK) {
+                if (!st->upd_busy) {
+                    settings_upd_job_t *job = (settings_upd_job_t *)calloc(1, sizeof(settings_upd_job_t));
+                    if (job) {
+                        job->dlg = hwnd;
+                        st->upd_busy = true;
+                        wcscpy(st->status_msg, L"Checking github.com/bommerts/KRAM for updates...");
+                        st->status_kind = SET_STATUS_INFO;
+                        settings_sync_shell_ui(hwnd, st);
+                        HANDLE ht = CreateThread(NULL, 0, settings_upd_worker, job, 0, NULL);
+                        if (ht) CloseHandle(ht);
+                        else { free(job); st->upd_busy = false; settings_sync_shell_ui(hwnd, st); }
+                    }
                 }
-                InvalidateRect(hwnd, NULL, TRUE);
-            } else if (id == ID_SET_UNREG) {
+            } else if (id == ID_SET_KEEP_ASSOC) {
+                st->keep_krm_assoc = !st->keep_krm_assoc;
+                settings_sync_shell_ui(hwnd, st);
+            } else if (id == ID_SET_REG) {
+                HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
                 char err[256] = {0};
-                gui_shell_unregister(err, sizeof(err));
-                wcscpy(st->status_msg, L"Explorer right-click menus removed.");
-                InvalidateRect(hwnd, NULL, TRUE);
+                bool ok = gui_shell_register(err, sizeof(err));
+                SetCursor(prev_cur);
+                if (ok) {
+                    if (err[0]) {
+                        gui_a2w(err, st->status_msg, 320);
+                        st->status_kind = SET_STATUS_WARN;
+                    } else {
+                        wcscpy(st->status_msg, L"Windows Explorer context menus & .kram/.krm associations installed.");
+                        st->status_kind = SET_STATUS_OK;
+                    }
+                } else {
+                    gui_a2w(err[0] ? err : "Failed to install Windows Explorer context menus.", st->status_msg, 320);
+                    st->status_kind = SET_STATUS_ERR;
+                }
+                settings_sync_shell_ui(hwnd, st);
+            } else if (id == ID_SET_UNREG) {
+                bool had_menus = st->shell_status.modern_menu || st->shell_status.classic_menu;
+                bool remove_assoc = !st->keep_krm_assoc;
+                HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+                char err[256] = {0};
+                bool ok = gui_shell_unregister_ex(remove_assoc, err, sizeof(err));
+                SetCursor(prev_cur);
+                if (ok) {
+                    if (!had_menus && remove_assoc) {
+                        wcscpy(st->status_msg, L".kram / .krm file associations removed.");
+                    } else if (remove_assoc) {
+                        wcscpy(st->status_msg, L"Windows Explorer context menus & .kram/.krm file associations removed.");
+                    } else {
+                        wcscpy(st->status_msg, L"Windows Explorer context menus removed (.kram/.krm associations kept).");
+                    }
+                    st->status_kind = SET_STATUS_OK;
+                } else {
+                    gui_a2w(err[0] ? err : "Failed to remove Windows Explorer context menus.", st->status_msg, 320);
+                    st->status_kind = SET_STATUS_ERR;
+                }
+                settings_sync_shell_ui(hwnd, st);
             } else if (id == ID_SET_CLOSE) {
                 st->done = true;
             }
@@ -1427,10 +1767,11 @@ void gui_show_settings_dialog(HWND owner, void (*on_theme_changed)(HWND main_hwn
     memset(&st, 0, sizeof(st));
     st.owner = owner;
     st.on_theme_changed = on_theme_changed;
-    RECT wr = { 0, 0, gui_dpi(532), gui_dpi(374) };
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    st.keep_krm_assoc = true;
+    RECT wr = { 0, 0, gui_dpi(580), gui_dpi(574) };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
-    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramSettingsDlg", L"KRAM — Appearance & Shell Integration",
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramSettingsDlg", L"KRAM — Settings",
                                 style, CW_USEDEFAULT, CW_USEDEFAULT,
                                 wr.right - wr.left, wr.bottom - wr.top,
                                 owner, NULL, g_hinst, &st);
@@ -1464,30 +1805,36 @@ static LRESULT CALLBACK abt_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             PAINTSTRUCT ps;
             HDC hdc = BeginPaint(hwnd, &ps);
             SetBkMode(hdc, TRANSPARENT);
-            if (g_hicon_big) DrawIconEx(hdc, gui_dpi(22), gui_dpi(22), g_hicon_big, gui_dpi(48), gui_dpi(48), 0, NULL, DI_NORMAL);
+            HICON h_abt = g_hicon_about ? g_hicon_about : g_hicon_big;
+            if (h_abt) DrawIconEx(hdc, gui_dpi(20), gui_dpi(18), h_abt, gui_dpi(56), gui_dpi(56), 0, NULL, DI_NORMAL);
 
             HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_title);
             SetTextColor(hdc, g_theme.text_primary);
-            RECT r1 = { gui_dpi(84), gui_dpi(22), gui_dpi(430), gui_dpi(48) };
-            DrawTextW(hdc, L"KRAM v6 — Pure C Multi-Format Archiver", -1, &r1, DT_LEFT | DT_SINGLELINE);
+            RECT r1 = { gui_dpi(88), gui_dpi(22), gui_dpi(430), gui_dpi(48) };
+            wchar_t wver[32], whead[96];
+            gui_a2w(KRAM_APP_VERSION, wver, 32);
+            swprintf(whead, 96, L"KRAM v%s — Pure C Multi-Format Archiver", wver);
+            DrawTextW(hdc, whead, -1, &r1, DT_LEFT | DT_SINGLELINE);
 
             SelectObject(hdc, g_theme.font_ui);
             SetTextColor(hdc, g_theme.text_secondary);
-            RECT r2 = { gui_dpi(84), gui_dpi(50), gui_dpi(430), gui_dpi(70) };
+            RECT r2 = { gui_dpi(88), gui_dpi(50), gui_dpi(430), gui_dpi(70) };
             DrawTextW(hdc, L"100% Pure C17 • Zero Runtime Dependencies • Bit-Exact Lossless", -1, &r2, DT_LEFT | DT_SINGLELINE);
 
-            RECT card = { gui_dpi(20), gui_dpi(88), gui_dpi(430), gui_dpi(196) };
+            RECT card = { gui_dpi(20), gui_dpi(88), gui_dpi(430), gui_dpi(200) };
             gui_fill_round_rect(hdc, &card, gui_dpi(8), g_theme.bg_elevated, g_theme.border);
             SelectObject(hdc, g_theme.font_ui_small);
             SetTextColor(hdc, g_theme.text_primary);
             wchar_t body[512];
             swprintf(body, 512,
-                     L"Native Formats:  KRAM (.krm), ZIP/ZIP64 (.zip), RAR5/RAR4 (.rar), ARJ (.arj)\n"
+                     L"Native Formats:  KRAM (.kram/.krm), ZIP/ZIP64, RAR5/RAR4, ARJ\n"
                      L"Core Engine:     Semantic Transforms + FastCDC/BLAKE3 + Zstd + LZMA2 + rANS\n"
                      L"Neural GPU:      %s\n"
-                     L"Active Theme:    %s (%s)",
+                     L"Preferences:     Default: %s   •   Auto-Update: %s   •   Theme: %s",
                      kram_neural_available() ? L"CUDA Driver Detected (Qwen2.5 FP8/BF16 Ready)" : L"CPU Mode (CUDA Runtime Optional)",
-                     gui_theme_mode_label(g_theme_mode), g_theme.is_dark ? L"Dark" : L"Light");
+                     gui_kram_ext_w(),
+                     g_auto_update ? L"On" : L"Off",
+                     gui_theme_mode_label(g_theme_mode));
             RECT cr = { card.left + gui_dpi(12), card.top + gui_dpi(12), card.right - gui_dpi(12), card.bottom - gui_dpi(12) };
             DrawTextW(hdc, body, -1, &cr, DT_LEFT | DT_WORDBREAK);
             SelectObject(hdc, of);

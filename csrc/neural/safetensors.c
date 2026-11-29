@@ -1,5 +1,13 @@
 #include "neural_internal.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 /* ============================================================================
  * KRAM Pure C Qwen2.5 Config + Zero-Copy Memory-Mapped Safetensors Loader
@@ -7,20 +15,34 @@
  * `model-00001-of-00002.safetensors` + `model.safetensors.index.json` (3B)!
  * ============================================================================ */
 
+static bool path_exists_file(const char *p) {
+#ifdef _WIN32
+    DWORD a = GetFileAttributesA(p);
+    return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY));
+#else
+    struct stat st;
+    return (stat(p, &st) == 0 && S_ISREG(st.st_mode));
+#endif
+}
+
 bool qwen_resolve_snapshot(const char *model_spec, char out_dir[512]) {
     if (!model_spec || !model_spec[0]) return false;
 
     /* 1. Direct directory containing config.json */
     char test_cfg[600];
-    snprintf(test_cfg, sizeof(test_cfg), "%s\\config.json", model_spec);
-    if (GetFileAttributesA(test_cfg) != INVALID_FILE_ATTRIBUTES) {
+    snprintf(test_cfg, sizeof(test_cfg), "%s/config.json", model_spec);
+    if (path_exists_file(test_cfg)) {
         snprintf(out_dir, 512, "%s", model_spec);
         return true;
     }
 
-    /* 2. HuggingFace Hub cache: %USERPROFILE%\.cache\huggingface\hub\models--<org>--<name>\snapshots\* */
+    /* 2. HuggingFace Hub cache: ~/.cache/huggingface/hub/models--<org>--<name>/snapshots/<rev> */
+#ifdef _WIN32
     const char *home = getenv("USERPROFILE");
-    if (!home) home = "C:\\Users\\joefarrell";
+#else
+    const char *home = getenv("HOME");
+#endif
+    if (!home || !home[0]) return false;
 
     char repo_dir[256];
     snprintf(repo_dir, sizeof(repo_dir), "models--%s", model_spec);
@@ -34,24 +56,42 @@ bool qwen_resolve_snapshot(const char *model_spec, char out_dir[512]) {
         }
     }
 
+    bool found = false;
+#ifdef _WIN32
     char snap_pat[600];
     snprintf(snap_pat, sizeof(snap_pat), "%s\\.cache\\huggingface\\hub\\%s\\snapshots\\*", home, repo_dir);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(snap_pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return false;
-    bool found = false;
     do {
         if (fd.cFileName[0] == '.') continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             snprintf(out_dir, 512, "%s\\.cache\\huggingface\\hub\\%s\\snapshots\\%s", home, repo_dir, fd.cFileName);
-            snprintf(test_cfg, sizeof(test_cfg), "%s\\config.json", out_dir);
-            if (GetFileAttributesA(test_cfg) != INVALID_FILE_ATTRIBUTES) {
+            snprintf(test_cfg, sizeof(test_cfg), "%s/config.json", out_dir);
+            if (path_exists_file(test_cfg)) {
                 found = true;
                 break;
             }
         }
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+#else
+    char snap_root[600];
+    snprintf(snap_root, sizeof(snap_root), "%s/.cache/huggingface/hub/%s/snapshots", home, repo_dir);
+    DIR *d = opendir(snap_root);
+    if (!d) return false;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        snprintf(out_dir, 512, "%s/%s", snap_root, ent->d_name);
+        snprintf(test_cfg, sizeof(test_cfg), "%s/config.json", out_dir);
+        if (path_exists_file(test_cfg)) {
+            found = true;
+            break;
+        }
+    }
+    closedir(d);
+#endif
     return found;
 }
 
@@ -75,6 +115,7 @@ static bool json_find_double(const char *s, const char *key, double *out) {
 }
 
 static bool open_shard_mmap(const char *path, st_shard_t *sh, qwen_weights_t *w, int shard_idx) {
+#ifdef _WIN32
     HANDLE hf = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (hf == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER fsz;
@@ -85,16 +126,38 @@ static bool open_shard_mmap(const char *path, st_shard_t *sh, qwen_weights_t *w,
     const uint8_t *base = (const uint8_t *)MapViewOfFile(hm, FILE_MAP_READ, 0, 0, 0);
     if (!base) { CloseHandle(hm); CloseHandle(hf); return false; }
 
+    uint64_t fsize = (uint64_t)fsz.QuadPart;
     uint64_t hdr_len = rd_u64le(base);
-    if (8 + hdr_len > (uint64_t)fsz.QuadPart) {
+    if (8 + hdr_len > fsize) {
         UnmapViewOfFile(base); CloseHandle(hm); CloseHandle(hf); return false;
     }
 
     sh->hfile = hf;
     sh->hmap = hm;
     sh->base = base;
-    sh->file_size = (uint64_t)fsz.QuadPart;
+    sh->file_size = fsize;
     sh->data_base_off = 8 + hdr_len;
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 16) { close(fd); return false; }
+    uint64_t fsize = (uint64_t)st.st_size;
+    void *mapped = mmap(NULL, (size_t)fsize, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapped == MAP_FAILED) return false;
+    const uint8_t *base = (const uint8_t *)mapped;
+    uint64_t hdr_len = rd_u64le(base);
+    if (8 + hdr_len > fsize) {
+        munmap(mapped, (size_t)fsize);
+        return false;
+    }
+    sh->hfile = NULL;
+    sh->hmap = NULL;
+    sh->base = base;
+    sh->file_size = fsize;
+    sh->data_base_off = 8 + hdr_len;
+#endif
 
     /* Parse safetensors JSON header */
     const char *j = (const char *)(base + 8);
@@ -192,7 +255,7 @@ bool qwen_weights_open(const char *snapshot_dir, qwen_weights_t *w) {
 
     /* 1. Load config.json */
     char cfg_path[600];
-    snprintf(cfg_path, sizeof(cfg_path), "%s\\config.json", snapshot_dir);
+    snprintf(cfg_path, sizeof(cfg_path), "%s/config.json", snapshot_dir);
     kram_buf_t cb; buf_init(&cb);
     if (!kram_read_file(cfg_path, &cb)) { buf_free(&cb); return false; }
     buf_push(&cb, 0);
@@ -220,8 +283,8 @@ bool qwen_weights_open(const char *snapshot_dir, qwen_weights_t *w) {
 
     /* 2. Open single `model.safetensors` OR enumerate all `model-*.safetensors` shards */
     char single_path[600];
-    snprintf(single_path, sizeof(single_path), "%s\\model.safetensors", snapshot_dir);
-    if (GetFileAttributesA(single_path) != INVALID_FILE_ATTRIBUTES) {
+    snprintf(single_path, sizeof(single_path), "%s/model.safetensors", snapshot_dir);
+    if (path_exists_file(single_path)) {
         w->shards = (st_shard_t *)calloc(1, sizeof(st_shard_t));
         w->n_shards = 1;
         if (!open_shard_mmap(single_path, &w->shards[0], w, 0)) {
@@ -231,20 +294,33 @@ bool qwen_weights_open(const char *snapshot_dir, qwen_weights_t *w) {
     }
 
     /* Sharded model: scan `model-*.safetensors` */
+    char shard_paths[32][600];
+    int ns = 0;
+#ifdef _WIN32
     char pat[600];
     snprintf(pat, sizeof(pat), "%s\\model-*.safetensors", snapshot_dir);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA(pat, &fd);
     if (h == INVALID_HANDLE_VALUE) return false;
-
-    char shard_paths[32][600];
-    int ns = 0;
     do {
         if (ns < 32 && !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            snprintf(shard_paths[ns++], 600, "%s\\%s", snapshot_dir, fd.cFileName);
+            snprintf(shard_paths[ns++], 600, "%s/%s", snapshot_dir, fd.cFileName);
         }
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+#else
+    DIR *d = opendir(snapshot_dir);
+    if (!d) return false;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        size_t nl = strlen(ent->d_name);
+        if (ns < 32 && nl > 18 && strncmp(ent->d_name, "model-", 6) == 0 &&
+            strcmp(ent->d_name + nl - 12, ".safetensors") == 0) {
+            snprintf(shard_paths[ns++], 600, "%s/%s", snapshot_dir, ent->d_name);
+        }
+    }
+    closedir(d);
+#endif
     if (ns == 0) return false;
 
     w->shards = (st_shard_t *)calloc((size_t)ns, sizeof(st_shard_t));
@@ -262,9 +338,15 @@ void qwen_weights_close(qwen_weights_t *w) {
     for (size_t i = 0; i < w->n_tensors; i++) free(w->tensors[i].name);
     free(w->tensors);
     for (int i = 0; i < w->n_shards; i++) {
+#ifdef _WIN32
         if (w->shards[i].base) UnmapViewOfFile(w->shards[i].base);
         if (w->shards[i].hmap) CloseHandle((HANDLE)w->shards[i].hmap);
         if (w->shards[i].hfile) CloseHandle((HANDLE)w->shards[i].hfile);
+#else
+        if (w->shards[i].base && w->shards[i].file_size > 0) {
+            munmap((void *)w->shards[i].base, (size_t)w->shards[i].file_size);
+        }
+#endif
     }
     free(w->shards);
     memset(w, 0, sizeof(*w));

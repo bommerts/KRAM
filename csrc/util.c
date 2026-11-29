@@ -1,8 +1,17 @@
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <errno.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 #include "kram.h"
 #include "blake3.h"
 
@@ -142,11 +151,17 @@ const char *codec_name(kram_codec_t c) {
  * Timing, Hashing, File I/O
  * ============================================================================ */
 double kram_now_sec(void) {
+#ifdef _WIN32
     static LARGE_INTEGER freq = {0};
     if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     return (double)now.QuadPart / (double)freq.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+#endif
 }
 
 void kram_blake3(const uint8_t *data, size_t len, uint8_t out[32]) {
@@ -159,9 +174,15 @@ void kram_blake3(const uint8_t *data, size_t len, uint8_t out[32]) {
 bool kram_read_file(const char *path, kram_buf_t *out) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
+#ifdef _WIN32
     _fseeki64(f, 0, SEEK_END);
     int64_t sz = _ftelli64(f);
     _fseeki64(f, 0, SEEK_SET);
+#else
+    fseeko(f, 0, SEEK_END);
+    int64_t sz = (int64_t)ftello(f);
+    fseeko(f, 0, SEEK_SET);
+#endif
     if (sz < 0) { fclose(f); return false; }
     buf_init_cap(out, (size_t)sz);
     if (sz > 0) {
@@ -173,11 +194,23 @@ bool kram_read_file(const char *path, kram_buf_t *out) {
     return true;
 }
 
+bool kram_mkdir(const char *path) {
+    if (!path || !path[0]) return false;
+#ifdef _WIN32
+    if (CreateDirectoryA(path, NULL)) return true;
+    return (GetLastError() == ERROR_ALREADY_EXISTS);
+#else
+    if (mkdir(path, 0755) == 0) return true;
+    return (errno == EEXIST);
+#endif
+}
+
 bool kram_mkdirs_for_file(const char *filepath) {
     char tmp[1024];
     size_t n = strlen(filepath);
     if (n >= sizeof(tmp)) return false;
     memcpy(tmp, filepath, n + 1);
+#ifdef _WIN32
     for (size_t i = 0; i < n; i++) {
         if (tmp[i] == '/') tmp[i] = '\\';
     }
@@ -189,6 +222,18 @@ bool kram_mkdirs_for_file(const char *filepath) {
             tmp[i] = '\\';
         }
     }
+#else
+    for (size_t i = 0; i < n; i++) {
+        if (tmp[i] == '\\') tmp[i] = '/';
+    }
+    for (size_t i = 1; i < n; i++) {
+        if (tmp[i] == '/') {
+            tmp[i] = '\0';
+            mkdir(tmp, 0755);
+            tmp[i] = '/';
+        }
+    }
+#endif
     return true;
 }
 
@@ -202,15 +247,21 @@ bool kram_write_file(const char *path, const uint8_t *data, size_t len) {
 }
 
 int kram_cpu_count(void) {
+#ifdef _WIN32
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     int n = (int)si.dwNumberOfProcessors;
     return n > 0 ? n : 4;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 4;
+#endif
 }
 
 /* ============================================================================
- * Win32 Lightweight Work-Stealing Parallel-For
+ * Cross-Platform Lightweight Work-Stealing Parallel-For
  * ============================================================================ */
+#ifdef _WIN32
 typedef struct {
     volatile LONG next_idx;
     size_t count;
@@ -227,6 +278,24 @@ static DWORD WINAPI par_worker(LPVOID arg) {
     }
     return 0;
 }
+#else
+typedef struct {
+    size_t next_idx;
+    size_t count;
+    kram_par_fn fn;
+    void *ctx;
+} par_job_t;
+
+static void *par_worker(void *arg) {
+    par_job_t *j = (par_job_t *)arg;
+    for (;;) {
+        size_t idx = __atomic_fetch_add(&j->next_idx, 1, __ATOMIC_RELAXED);
+        if (idx >= j->count) break;
+        j->fn(idx, j->ctx);
+    }
+    return NULL;
+}
+#endif
 
 void kram_parallel_for(size_t count, int max_threads, kram_par_fn fn, void *ctx) {
     if (count == 0) return;
@@ -245,6 +314,7 @@ void kram_parallel_for(size_t count, int max_threads, kram_par_fn fn, void *ctx)
     job.fn = fn;
     job.ctx = ctx;
 
+#ifdef _WIN32
     HANDLE handles[32];
     int spawned = 0;
     for (int t = 0; t < nthreads - 1; t++) {
@@ -257,4 +327,18 @@ void kram_parallel_for(size_t count, int max_threads, kram_par_fn fn, void *ctx)
         WaitForMultipleObjects((DWORD)spawned, handles, TRUE, INFINITE);
         for (int t = 0; t < spawned; t++) CloseHandle(handles[t]);
     }
+#else
+    pthread_t threads[32];
+    int spawned = 0;
+    for (int t = 0; t < nthreads - 1; t++) {
+        if (pthread_create(&threads[spawned], NULL, par_worker, &job) == 0) {
+            spawned++;
+        }
+    }
+    /* Main thread participates */
+    par_worker(&job);
+    for (int t = 0; t < spawned; t++) {
+        pthread_join(threads[t], NULL);
+    }
+#endif
 }

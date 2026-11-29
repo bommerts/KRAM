@@ -1,0 +1,42 @@
+.TH KRAM 1 "2026" "KRAM 1.0.0" "User Commands"
+.SH NAME
+kram \- 100% pure C multi-format lossless archiver (.kram, .krm, .zip, .rar, .arj)
+.SH SYNOPSIS
+.B kram
+.I command
+.RI [ arguments... ]
+.SH DESCRIPTION
+.B kram
+is a bit-for-bit lossless compression and archive tool written in pure C17.
+It supports the native KRAM format (\fB.kram\fR and \fB.krm\fR) using semantic
+domain transforms, FastCDC/BLAKE3 deduplication, Zstd, LZMA2, rANS, and optional
+CUDA neural compression, as well as native ZIP/ZIP64 (\fB.zip\fR), RAR5/RAR4
+(\fB.rar\fR), and ARJ (\fB.arj\fR).
+.SH COMMANDS
+.TP
+.B pack \fIinput output\fR [\fB--format\fR kram|krm|zip|rar|arj] [\fB--mode\fR fast|balanced|max|neural]
+Create an archive from a file or directory.
+.TP
+.B unpack \fIarchive output_dir\fR
+Extract and checksum-verify all entries from an archive (alias: \fBextract\fR).
+.TP
+.B verify \fIarchive\fR
+Verify archive integrity without writing files (alias: \fBtest\fR).
+.TP
+.B info \fIarchive\fR
+List archive contents, sizes, ratios, and semantic buckets (alias: \fBlist\fR).
+.TP
+.B convert \fIin_archive out_archive\fR [\fB--format\fR ...] [\fB--mode\fR ...]
+Convert between supported archive formats (.kram, .krm, .zip, .rar, .arj).
+.TP
+.B --version
+Display the installed KRAM version.
+.SH EXAMPLES
+.EX
+kram pack ./project backup.kram --mode max
+kram verify backup.kram
+kram unpack backup.kram ./restored
+kram convert legacy.zip shrunk.kram --mode max
+.EE
+.SH AUTHOR
+KRAM Contributors <https://github.com/bommerts/KRAM>
