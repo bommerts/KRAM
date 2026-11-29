@@ -10,6 +10,7 @@
 typedef struct {
     char *rel_path;
     char *full_path;
+    uint64_t size;
 } file_item_t;
 
 typedef struct {
@@ -18,13 +19,14 @@ typedef struct {
     size_t cap;
 } file_list_t;
 
-static void flist_push(file_list_t *fl, const char *rel, const char *full) {
+static void flist_push(file_list_t *fl, const char *rel, const char *full, uint64_t size) {
     if (fl->count == fl->cap) {
         fl->cap = fl->cap ? fl->cap * 2 : 64;
         fl->items = (file_item_t *)realloc(fl->items, fl->cap * sizeof(file_item_t));
     }
     fl->items[fl->count].rel_path  = _strdup(rel);
     fl->items[fl->count].full_path = _strdup(full);
+    fl->items[fl->count].size      = size;
     fl->count++;
 }
 
@@ -59,6 +61,7 @@ typedef struct {
 typedef struct {
     file_list_t *fl;
     pack_file_work_t *work;
+    kram_prog_span_t *span;
 } read_ctx_t;
 
 static void par_read_hash(size_t i, void *arg) {
@@ -67,20 +70,24 @@ static void par_read_hash(size_t i, void *arg) {
     buf_init(&w->raw);
     w->ok = kram_read_file(ctx->fl->items[i].full_path, &w->raw);
     if (w->ok) kram_blake3(w->raw.data, w->raw.len, w->hash);
+    kram_prog_span_add(ctx->span, ctx->fl->items[i].size + 4096ULL);
 }
 
 static void par_transform(size_t i, void *arg) {
     read_ctx_t *ctx = (read_ctx_t *)arg;
     pack_file_work_t *w = &ctx->work[i];
     if (!w->ok) return;
+    uint64_t weight = (uint64_t)w->raw.len + 4096ULL;
     if (w->delta_base_idx >= 0) {
         pack_file_work_t *base = &ctx->work[w->delta_base_idx];
         if (tx_delta_forward((uint32_t)w->delta_base_idx, base->raw.data, base->raw.len,
                              w->raw.data, w->raw.len, &w->tx)) {
+            kram_prog_span_add(ctx->span, weight);
             return;
         }
     }
     tx_forward(ctx->fl->items[i].rel_path, w->raw.data, w->raw.len, 0, &w->tx);
+    kram_prog_span_add(ctx->span, weight);
 }
 
 static void pool_ingest_tx(kram_chunk_pool_t *pool, const kram_tx_out_t *src, kram_tx_node_t *dst) {
@@ -114,6 +121,7 @@ typedef struct {
     kram_codec_t *codecs;
     kram_buf_t *comp_bufs;
     kram_mode_t mode;
+    kram_prog_span_t *span;
 } bkt_comp_ctx_t;
 
 static void par_compress_bucket(size_t i, void *arg) {
@@ -122,8 +130,8 @@ static void par_compress_bucket(size_t i, void *arg) {
      * then neural GPU runs sequentially on eligible high-entropy text/code/xml buckets
      * and only replaces CPU if strictly smaller! */
     kram_mode_t cpu_m = (ctx->mode == MODE_NEURAL) ? MODE_MAX : ctx->mode;
-    backend_compress_cpu(ctx->classes[i], ctx->raw_bufs[i].data, ctx->raw_bufs[i].len,
-                         cpu_m, &ctx->codecs[i], &ctx->comp_bufs[i]);
+    backend_compress_cpu_prog(ctx->classes[i], ctx->raw_bufs[i].data, ctx->raw_bufs[i].len,
+                              cpu_m, &ctx->codecs[i], &ctx->comp_bufs[i], ctx->span);
 }
 
 static bool neural_eligible_class(kram_sclass_t sc) {
@@ -140,8 +148,10 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
     }
 
     file_list_t fl = {0};
+    uint64_t read_units = 0;
     for (size_t i = 0; i < in_list->count; i++) {
-        flist_push(&fl, in_list->items[i].rel_path, in_list->items[i].full_path);
+        flist_push(&fl, in_list->items[i].rel_path, in_list->items[i].full_path, in_list->items[i].size);
+        read_units += in_list->items[i].size + 4096ULL;
     }
 
     qsort(fl.items, fl.count, sizeof(file_item_t), cmp_file_item);
@@ -149,10 +159,13 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
     pack_file_work_t *work = (pack_file_work_t *)calloc(fl.count, sizeof(pack_file_work_t));
     for (size_t i = 0; i < fl.count; i++) work[i].delta_base_idx = -1;
 
-    read_ctx_t rctx = { &fl, work };
+    kram_prog_span_t read_span;
+    kram_prog_span_init(&read_span, 0.02, 0.10, read_units, "Reading & hashing files...");
+    read_ctx_t rctx = { &fl, work, &read_span };
     kram_parallel_for(fl.count, kram_cpu_count(), par_read_hash, &rctx);
 
     uint64_t total_raw = 0;
+    uint64_t tx_units = 0;
     for (size_t i = 0; i < fl.count; i++) {
         if (!work[i].ok) {
             fprintf(stderr, "Error reading file: %s\n", fl.items[i].full_path);
@@ -160,6 +173,7 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
             free(work); flist_free(&fl); return false;
         }
         total_raw += work[i].raw.len;
+        tx_units += (uint64_t)work[i].raw.len + 4096ULL;
     }
 
     /* Depth-1 DeltaRef detection across ANY earlier file with the same basename
@@ -182,6 +196,9 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
     }
 
     /* Parallel reversible transform stage */
+    kram_prog_span_t tx_span;
+    kram_prog_span_init(&tx_span, 0.12, 0.13, tx_units, "Running domain transforms...");
+    rctx.span = &tx_span;
     kram_parallel_for(fl.count, kram_cpu_count(), par_transform, &rctx);
 
     /* Free raw file bytes immediately after transforms finish! */
@@ -191,6 +208,8 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
     }
 
     /* Deduplicate & pool streams into typed global buckets */
+    kram_prog_span_t dedup_span;
+    kram_prog_span_init(&dedup_span, 0.25, 0.09, tx_units + 4096ULL, "Deduplicating streams...");
     kram_chunk_pool_t *pool = pool_create(fl.count);
     kram_manifest_t man;
     memset(&man, 0, sizeof(man));
@@ -206,6 +225,7 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
         memcpy(man.files[i].blake3, work[i].hash, 32);
         pool_ingest_tx(pool, &work[i].tx, &man.files[i].root);
         tx_out_free(&work[i].tx);
+        kram_prog_span_add(&dedup_span, work[i].raw_size + 4096ULL);
     }
     free(work);
     kram_sclass_t *bkt_classes = NULL;
@@ -214,15 +234,34 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
     pool_build_buckets(pool, &bkt_classes, &bkt_raw, &n_buckets,
                        &man.chunks, &man.n_chunks, &man.total_dedup_saved);
     pool_destroy(pool);
+    kram_prog_span_add(&dedup_span, 4096ULL);
 
     kram_codec_t *bkt_codecs = n_buckets ? (kram_codec_t *)calloc(n_buckets, sizeof(kram_codec_t)) : NULL;
     kram_buf_t   *bkt_comp   = n_buckets ? (kram_buf_t *)calloc(n_buckets, sizeof(kram_buf_t)) : NULL;
 
-    bkt_comp_ctx_t bctx = { bkt_classes, bkt_raw, bkt_codecs, bkt_comp, mode };
+    bool do_neural = (mode == MODE_NEURAL && kram_neural_available());
+    kram_mode_t cpu_m = (mode == MODE_NEURAL) ? MODE_MAX : mode;
+    uint64_t comp_units = 0;
+    for (size_t i = 0; i < n_buckets; i++) {
+        comp_units += backend_cpu_work_units(bkt_classes[i], bkt_raw[i].len, cpu_m);
+    }
+    double cpu_span_frac = do_neural ? 0.42 : 0.58;
+    kram_prog_span_t comp_span;
+    kram_prog_span_init(&comp_span, 0.34, cpu_span_frac, comp_units, "Compressing buckets...");
+    bkt_comp_ctx_t bctx = { bkt_classes, bkt_raw, bkt_codecs, bkt_comp, mode, &comp_span };
     kram_parallel_for(n_buckets, kram_cpu_count(), par_compress_bucket, &bctx);
 
     /* Neural GPU Pass (#1 Upgrade): single-load GPU execution over eligible text/code buckets! */
-    if (mode == MODE_NEURAL && kram_neural_available()) {
+    if (do_neural) {
+        uint64_t n_units = 0;
+        for (size_t i = 0; i < n_buckets; i++) {
+            if (!neural_eligible_class(bkt_classes[i]) || bkt_raw[i].len < 2048) continue;
+            double cpu_bpb = (double)bkt_comp[i].len / (double)bkt_raw[i].len;
+            if (cpu_bpb < 0.08) continue;
+            n_units += (uint64_t)bkt_raw[i].len;
+        }
+        kram_prog_span_t n_span;
+        kram_prog_span_init(&n_span, 0.76, 0.16, n_units, "Running neural GPU pass...");
         for (size_t i = 0; i < n_buckets; i++) {
             if (!neural_eligible_class(bkt_classes[i])) continue;
             if (bkt_raw[i].len < 2048) continue;
@@ -244,8 +283,11 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
             } else {
                 buf_free(&ncomp);
             }
+            kram_prog_span_add(&n_span, (uint64_t)bkt_raw[i].len);
         }
     }
+
+    kram_progress_report(0.92, "Finalizing archive...");
 
     /* Populate manifest bucket records & compute payload offsets */
     man.n_buckets = n_buckets;
@@ -298,7 +340,7 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
     }
     free(bkt_comp);
 
-    bool wrote = kram_write_file(output_path, out_file.data, out_file.len);
+    bool wrote = kram_write_file_prog(output_path, out_file.data, out_file.len, 0.95, 0.05, "Writing archive...");
     double elapsed = kram_now_sec() - t0;
 
     if (stats) {
@@ -308,6 +350,7 @@ bool kram_pack_list(const kram_in_list_t *in_list, const char *output_path, kram
         stats->dedup_saved_bytes = man.total_dedup_saved;
         stats->elapsed_sec = elapsed;
     }
+    if (wrote) kram_progress_report(1.0, "Done");
     if (!quiet && wrote) {
         double mb = (double)total_raw / 1048576.0;
         double ratio = total_raw ? (100.0 * (double)out_file.len / (double)total_raw) : 0.0;

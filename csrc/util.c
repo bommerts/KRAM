@@ -342,3 +342,80 @@ void kram_parallel_for(size_t count, int max_threads, kram_par_fn fn, void *ctx)
     }
 #endif
 }
+
+/* ============================================================================
+ * Thread-Safe Real-Time Progress Reporting
+ * ============================================================================ */
+static kram_progress_fn s_prog_fn  = NULL;
+static void            *s_prog_ctx = NULL;
+
+void kram_progress_set(kram_progress_fn fn, void *ctx) {
+    s_prog_ctx = ctx;
+    s_prog_fn  = fn;
+}
+
+bool kram_progress_active(void) {
+    return s_prog_fn != NULL;
+}
+
+void kram_progress_report(double fraction, const char *stage) {
+    kram_progress_fn fn = s_prog_fn;
+    void *ctx = s_prog_ctx;
+    if (!fn) return;
+    if (fraction < 0.0) fraction = 0.0;
+    if (fraction > 1.0) fraction = 1.0;
+    fn(fraction, stage, ctx);
+}
+
+void kram_prog_span_init(kram_prog_span_t *sp, double base_frac, double span_frac,
+                         uint64_t total_units, const char *stage) {
+    if (!sp) return;
+    sp->base_frac   = base_frac;
+    sp->span_frac   = span_frac;
+    sp->total_units = total_units;
+    sp->done_units  = 0;
+    sp->stage       = stage;
+    kram_progress_report(base_frac, stage);
+}
+
+void kram_prog_span_add(kram_prog_span_t *sp, uint64_t delta_units) {
+    if (!sp || !s_prog_fn || delta_units == 0) return;
+#ifdef _WIN32
+    int64_t done = (int64_t)InterlockedExchangeAdd64((volatile LONG64 *)&sp->done_units, (LONG64)delta_units)
+                   + (int64_t)delta_units;
+#else
+    int64_t done = __atomic_add_fetch(&sp->done_units, (int64_t)delta_units, __ATOMIC_RELAXED);
+#endif
+    double sub = (sp->total_units > 0) ? ((double)done / (double)sp->total_units) : 1.0;
+    if (sub < 0.0) sub = 0.0;
+    if (sub > 1.0) sub = 1.0;
+    kram_progress_report(sp->base_frac + sp->span_frac * sub, sp->stage);
+}
+
+bool kram_write_file_prog(const char *path, const uint8_t *data, size_t len,
+                          double base_frac, double span_frac, const char *stage) {
+    if (!s_prog_fn || len < 512 * 1024) {
+        kram_progress_report(base_frac, stage);
+        bool ok = kram_write_file(path, data, len);
+        if (ok) kram_progress_report(base_frac + span_frac, stage);
+        return ok;
+    }
+    kram_mkdirs_for_file(path);
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    kram_progress_report(base_frac, stage);
+    const size_t chunk = 4 * 1024 * 1024;
+    size_t off = 0;
+    while (off < len) {
+        size_t n = len - off;
+        if (n > chunk) n = chunk;
+        if (fwrite(data + off, 1, n, f) != n) {
+            fclose(f);
+            return false;
+        }
+        off += n;
+        kram_progress_report(base_frac + span_frac * ((double)off / (double)len), stage);
+    }
+    fclose(f);
+    return true;
+}

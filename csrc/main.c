@@ -1,11 +1,83 @@
 #include "kram.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <io.h>
+#else
+#include <pthread.h>
+#include <unistd.h>
 #endif
 
 /* ============================================================================
  * KRAM Pure C Command-Line Interface (.kram, .krm, .zip, .rar, .arj)
  * ============================================================================ */
+
+typedef struct {
+    double start_sec;
+    double last_draw_sec;
+    double max_frac;
+    bool   drew_any;
+    bool   finished;
+#ifdef _WIN32
+    CRITICAL_SECTION lock;
+#else
+    pthread_mutex_t lock;
+#endif
+} cli_prog_ctx_t;
+
+static void cli_pack_progress_cb(double fraction, const char *stage, void *arg) {
+    cli_prog_ctx_t *ctx = (cli_prog_ctx_t *)arg;
+    if (!ctx) return;
+
+#ifdef _WIN32
+    EnterCriticalSection(&ctx->lock);
+#else
+    pthread_mutex_lock(&ctx->lock);
+#endif
+
+    if (fraction < 0.0) fraction = 0.0;
+    if (fraction > 1.0) fraction = 1.0;
+    if (fraction > ctx->max_frac) ctx->max_frac = fraction;
+    double f = ctx->max_frac;
+
+    bool is_done = (stage && strcmp(stage, "Done") == 0);
+    double now = kram_now_sec();
+    if (!is_done && ctx->drew_any && (now - ctx->last_draw_sec) < 0.05) {
+#ifdef _WIN32
+        LeaveCriticalSection(&ctx->lock);
+#else
+        pthread_mutex_unlock(&ctx->lock);
+#endif
+        return;
+    }
+
+    ctx->last_draw_sec = now;
+    ctx->drew_any = true;
+
+    int pct = is_done ? 100 : (int)(f * 100.0);
+    if (!is_done && pct > 99) pct = 99;
+
+    const int bar_w = 24;
+    int filled = is_done ? bar_w : (int)(f * (double)bar_w + 0.5);
+    if (filled > bar_w) filled = bar_w;
+    char bar[25];
+    for (int i = 0; i < bar_w; i++) bar[i] = (i < filled) ? '#' : '-';
+    bar[bar_w] = '\0';
+
+    double el = now - ctx->start_sec;
+    const char *st = (stage && stage[0]) ? stage : "Compressing...";
+    fprintf(stderr, "\r[%s] %3d%%  %.1fs  %-28.28s", bar, pct, el, st);
+    if (is_done) {
+        fprintf(stderr, "\n");
+        ctx->finished = true;
+    }
+    fflush(stderr);
+
+#ifdef _WIN32
+    LeaveCriticalSection(&ctx->lock);
+#else
+    pthread_mutex_unlock(&ctx->lock);
+#endif
+}
 
 static void print_usage(void) {
     printf("KRAM v" KRAM_APP_VERSION " (Lossless Multi-Format Archiver + Direct CUDA Neural Engine)\n"
@@ -79,7 +151,35 @@ int main(int argc, char **argv) {
         return 0;
     } else if (strcmp(cmd, "pack") == 0) {
         if (npos < 2) { print_usage(); return 1; }
+#ifdef _WIN32
+        bool tty = (_isatty(_fileno(stderr)) != 0);
+#else
+        bool tty = (isatty(STDERR_FILENO) != 0);
+#endif
+        cli_prog_ctx_t pctx;
+        memset(&pctx, 0, sizeof(pctx));
+        if (tty) {
+            pctx.start_sec = kram_now_sec();
+#ifdef _WIN32
+            InitializeCriticalSection(&pctx.lock);
+#else
+            pthread_mutex_init(&pctx.lock, NULL);
+#endif
+            kram_progress_set(cli_pack_progress_cb, &pctx);
+        }
         rc = kram_arc_pack(pos[0], pos[1], fmt, mode, &nopts, NULL, false) ? 0 : 1;
+        if (tty) {
+            kram_progress_set(NULL, NULL);
+            if (pctx.drew_any && !pctx.finished) {
+                fprintf(stderr, "\n");
+                fflush(stderr);
+            }
+#ifdef _WIN32
+            DeleteCriticalSection(&pctx.lock);
+#else
+            pthread_mutex_destroy(&pctx.lock);
+#endif
+        }
     } else if (strcmp(cmd, "unpack") == 0 || strcmp(cmd, "extract") == 0) {
         if (npos < 2) { print_usage(); return 1; }
         rc = kram_arc_unpack(pos[0], pos[1], NULL, false) ? 0 : 1;

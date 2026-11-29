@@ -34,6 +34,7 @@ typedef struct {
     const kram_in_list_t *list;
     zip_pack_work_t *work;
     int level;
+    kram_prog_span_t *span;
 } zip_pack_ctx_t;
 
 static void par_zip_compress(size_t i, void *arg) {
@@ -53,6 +54,7 @@ static void par_zip_compress(size_t i, void *arg) {
     w->crc = kram_crc32(raw.data, raw.len);
     w->method = ZIP_METHOD_STORE;
 
+    uint64_t reported = 0;
     if (raw.len > 0 && ctx->level > 0) {
         z_stream zs;
         memset(&zs, 0, sizeof(zs));
@@ -60,20 +62,33 @@ static void par_zip_compress(size_t i, void *arg) {
             uLong bound = deflateBound(&zs, (uLong)raw.len);
             kram_buf_t def;
             buf_init_cap(&def, (size_t)bound + 64);
-            zs.next_in = raw.data;
-            zs.avail_in = (uInt)raw.len;
             int ret = Z_OK;
-            while (ret == Z_OK) {
-                buf_reserve(&def, 65536);
-                zs.next_out = def.data + def.len;
-                size_t avail = def.cap - def.len;
-                zs.avail_out = (avail > 0x40000000u) ? 0x40000000u : (uInt)avail;
-                size_t before = zs.avail_out;
-                ret = deflate(&zs, Z_FINISH);
-                def.len += before - zs.avail_out;
+            size_t offset = 0;
+            while (offset < raw.len && ret == Z_OK) {
+                size_t slice = raw.len - offset;
+                if (slice > 262144) slice = 262144;
+                zs.next_in = raw.data + offset;
+                zs.avail_in = (uInt)slice;
+                int flush = (offset + slice == raw.len) ? Z_FINISH : Z_NO_FLUSH;
+                for (;;) {
+                    buf_reserve(&def, 65536);
+                    zs.next_out = def.data + def.len;
+                    size_t avail = def.cap - def.len;
+                    zs.avail_out = (avail > 0x40000000u) ? 0x40000000u : (uInt)avail;
+                    size_t before = zs.avail_out;
+                    ret = deflate(&zs, flush);
+                    def.len += before - zs.avail_out;
+                    if (ret != Z_OK) break;
+                    if (flush == Z_NO_FLUSH && zs.avail_in == 0) break;
+                }
+                offset += slice;
+                kram_prog_span_add(ctx->span, (uint64_t)slice);
+                reported += (uint64_t)slice;
             }
             deflateEnd(&zs);
             if (ret == Z_STREAM_END && def.len < raw.len) {
+                if ((uint64_t)raw.len > reported) kram_prog_span_add(ctx->span, (uint64_t)raw.len - reported);
+                kram_prog_span_add(ctx->span, 4096ULL);
                 w->comp = def;
                 w->method = ZIP_METHOD_DEFLATE;
                 buf_free(&raw);
@@ -84,6 +99,8 @@ static void par_zip_compress(size_t i, void *arg) {
         }
     }
 
+    if ((uint64_t)raw.len > reported) kram_prog_span_add(ctx->span, (uint64_t)raw.len - reported);
+    kram_prog_span_add(ctx->span, 4096ULL);
     w->comp = raw;
     w->method = ZIP_METHOD_STORE;
     w->ok = true;
@@ -95,10 +112,17 @@ bool zip_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kra
     if (!fl_in || fl_in->count == 0) return false;
     const kram_in_list_t fl = *fl_in;
 
+    uint64_t total_units = 0;
+    for (size_t i = 0; i < fl.count; i++) total_units += fl.items[i].size + 4096ULL;
+
     int level = (mode == MODE_FAST) ? 1 : (mode == MODE_BALANCED ? 6 : 9);
     zip_pack_work_t *work = (zip_pack_work_t *)calloc(fl.count, sizeof(zip_pack_work_t));
-    zip_pack_ctx_t ctx = { &fl, work, level };
+    kram_prog_span_t span;
+    kram_prog_span_init(&span, 0.02, 0.90, total_units, "Compressing ZIP entries...");
+    zip_pack_ctx_t ctx = { &fl, work, level, &span };
     kram_parallel_for(fl.count, kram_cpu_count(), par_zip_compress, &ctx);
+
+    kram_progress_report(0.92, "Building ZIP directory...");
 
     uint64_t total_raw = 0;
     size_t est_size = 256;
@@ -226,7 +250,7 @@ bool zip_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kra
     buf_append_u32le(&out, cd_offset >= 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)cd_offset);
     buf_append_u16le(&out, 0);
 
-    bool wrote = kram_write_file(output_path, out.data, out.len);
+    bool wrote = kram_write_file_prog(output_path, out.data, out.len, 0.95, 0.05, "Writing ZIP archive...");
     double elapsed = kram_now_sec() - t0;
 
     if (stats) {
@@ -236,6 +260,7 @@ bool zip_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kra
         stats->dedup_saved_bytes = 0;
         stats->elapsed_sec = elapsed;
     }
+    if (wrote) kram_progress_report(1.0, "Done");
     if (!quiet && wrote) {
         double mb = (double)total_raw / 1048576.0;
         double ratio = total_raw ? (100.0 * (double)out.len / (double)total_raw) : 0.0;

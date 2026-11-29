@@ -527,6 +527,7 @@ bool kram_huff_dec_init(kram_huff_dec_t *d, const uint8_t *lens, size_t n, int m
 bool kram_arc_pack(const char *input_path, const char *output_path, kram_arc_fmt_t fmt,
                    kram_mode_t mode, const kram_neural_opts_t *nopts, kram_pack_stats_t *stats, bool quiet) {
     if (fmt == ARC_FMT_AUTO) fmt = arc_fmt_from_ext(output_path);
+    kram_progress_report(0.0, "Scanning files...");
     switch (fmt) {
         case ARC_FMT_KRM: return kram_pack(input_path, output_path, mode, nopts, stats, quiet);
         case ARC_FMT_ZIP: return zip_arc_pack(input_path, output_path, mode, stats, quiet);
@@ -599,6 +600,7 @@ bool kram_arc_pack_multi(const char **input_paths, size_t n_paths, const char *o
                          kram_arc_fmt_t fmt, kram_mode_t mode, const kram_neural_opts_t *nopts,
                          kram_pack_stats_t *stats, bool quiet) {
     if (fmt == ARC_FMT_AUTO) fmt = arc_fmt_from_ext(output_path);
+    kram_progress_report(0.0, "Scanning files...");
     kram_in_list_t fl;
     if (!kram_collect_inputs_multi(input_paths, n_paths, &fl)) return false;
     bool ok = false;

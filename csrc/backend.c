@@ -9,7 +9,19 @@
  * KRAM Pure C Compression Backends: Zstd, LZMA2, Order-0/1 rANS, Neural GPU
  * ============================================================================ */
 
-bool zstd_compress_buf(const uint8_t *src, size_t len, int level, bool ldm, kram_buf_t *dst) {
+typedef struct {
+    kram_prog_span_t *span;
+    uint64_t          mult;
+} backend_prog_cb_t;
+
+static void backend_prog_credit(backend_prog_cb_t *cb, uint64_t delta_bytes) {
+    if (cb && cb->span && cb->mult > 0 && delta_bytes > 0) {
+        kram_prog_span_add(cb->span, delta_bytes * cb->mult);
+    }
+}
+
+static bool zstd_compress_buf_prog(const uint8_t *src, size_t len, int level, bool ldm,
+                                   kram_buf_t *dst, backend_prog_cb_t *cb) {
     ZSTD_CCtx *cctx = ZSTD_createCCtx();
     if (!cctx) return false;
 
@@ -24,13 +36,56 @@ bool zstd_compress_buf(const uint8_t *src, size_t len, int level, bool ldm, kram
         if (threads > 1) ZSTD_CCtx_setParameter(cctx, ZSTD_c_nbWorkers, threads);
     }
 
-    size_t bound = ZSTD_compressBound(len);
-    buf_reserve(dst, bound);
-    size_t res = ZSTD_compress2(cctx, dst->data + dst->len, bound, src, len);
+    if (!cb || !cb->span || !kram_progress_active() || len < 262144) {
+        size_t bound = ZSTD_compressBound(len);
+        buf_reserve(dst, bound);
+        size_t res = ZSTD_compress2(cctx, dst->data + dst->len, bound, src, len);
+        ZSTD_freeCCtx(cctx);
+        if (ZSTD_isError(res)) return false;
+        dst->len += res;
+        backend_prog_credit(cb, (uint64_t)len);
+        return true;
+    }
+
+    ZSTD_CCtx_setPledgedSrcSize(cctx, (unsigned long long)len);
+    size_t out_chunk = ZSTD_CStreamOutSize();
+    if (out_chunk < 131072) out_chunk = 131072;
+
+    size_t offset = 0;
+    while (offset < len) {
+        size_t slice = len - offset;
+        if (slice > 262144) slice = 262144;
+        ZSTD_inBuffer in = { src + offset, slice, 0 };
+        ZSTD_EndDirective directive = (offset + slice == len) ? ZSTD_e_end : ZSTD_e_continue;
+        size_t prev_pos = 0;
+        for (;;) {
+            buf_reserve(dst, out_chunk);
+            ZSTD_outBuffer out = { dst->data + dst->len, dst->cap - dst->len, 0 };
+            size_t ret = ZSTD_compressStream2(cctx, &out, &in, directive);
+            if (ZSTD_isError(ret)) {
+                ZSTD_freeCCtx(cctx);
+                return false;
+            }
+            dst->len += out.pos;
+            if (in.pos > prev_pos) {
+                backend_prog_credit(cb, (uint64_t)(in.pos - prev_pos));
+                prev_pos = in.pos;
+            }
+            if (directive == ZSTD_e_end) {
+                if (ret == 0) break;
+            } else {
+                if (in.pos == in.size) break;
+            }
+        }
+        offset += slice;
+    }
+
     ZSTD_freeCCtx(cctx);
-    if (ZSTD_isError(res)) return false;
-    dst->len += res;
     return true;
+}
+
+bool zstd_compress_buf(const uint8_t *src, size_t len, int level, bool ldm, kram_buf_t *dst) {
+    return zstd_compress_buf_prog(src, len, level, ldm, dst, NULL);
 }
 
 bool zstd_decompress_buf(const uint8_t *src, size_t len, kram_buf_t *dst) {
@@ -58,7 +113,8 @@ bool zstd_decompress_buf(const uint8_t *src, size_t len, kram_buf_t *dst) {
     return ok;
 }
 
-bool lzma2_compress_buf(const uint8_t *src, size_t len, int level, kram_buf_t *dst) {
+static bool lzma2_compress_buf_prog(const uint8_t *src, size_t len, int level, kram_buf_t *dst,
+                                    backend_prog_cb_t *cb) {
     uint32_t preset = (uint32_t)(level < 0 ? 0 : (level > 9 ? 9 : level));
     lzma_stream strm = LZMA_STREAM_INIT;
     lzma_ret ret;
@@ -78,24 +134,68 @@ bool lzma2_compress_buf(const uint8_t *src, size_t len, int level, kram_buf_t *d
     }
     if (ret != LZMA_OK) return false;
 
-    strm.next_in = src;
-    strm.avail_in = len;
-
+    bool report_chunks = (cb && cb->span && kram_progress_active() && len >= 262144);
     uint8_t outbuf[65536];
-    while (1) {
-        strm.next_out = outbuf;
-        strm.avail_out = sizeof(outbuf);
-        ret = lzma_code(&strm, LZMA_FINISH);
-        size_t have = sizeof(outbuf) - strm.avail_out;
-        if (have > 0) buf_append(dst, outbuf, have);
-        if (ret == LZMA_STREAM_END) break;
-        if (ret != LZMA_OK) {
-            lzma_end(&strm);
-            return false;
+
+    if (!report_chunks) {
+        strm.next_in = src;
+        strm.avail_in = len;
+        while (1) {
+            strm.next_out = outbuf;
+            strm.avail_out = sizeof(outbuf);
+            ret = lzma_code(&strm, LZMA_FINISH);
+            size_t have = sizeof(outbuf) - strm.avail_out;
+            if (have > 0) buf_append(dst, outbuf, have);
+            if (ret == LZMA_STREAM_END) break;
+            if (ret != LZMA_OK) {
+                lzma_end(&strm);
+                return false;
+            }
         }
+        lzma_end(&strm);
+        backend_prog_credit(cb, (uint64_t)len);
+        return true;
+    }
+
+    size_t offset = 0;
+    uint64_t reported = 0;
+    while (offset < len) {
+        size_t slice = len - offset;
+        if (slice > 262144) slice = 262144;
+        strm.next_in = src + offset;
+        strm.avail_in = slice;
+        lzma_action act = (offset + slice == len) ? LZMA_FINISH : LZMA_RUN;
+        while (1) {
+            strm.next_out = outbuf;
+            strm.avail_out = sizeof(outbuf);
+            ret = lzma_code(&strm, act);
+            size_t have = sizeof(outbuf) - strm.avail_out;
+            if (have > 0) buf_append(dst, outbuf, have);
+            if (strm.total_in > reported) {
+                backend_prog_credit(cb, strm.total_in - reported);
+                reported = strm.total_in;
+            }
+            if (act == LZMA_FINISH) {
+                if (ret == LZMA_STREAM_END) break;
+            } else {
+                if (strm.avail_in == 0 && ret == LZMA_OK) break;
+            }
+            if (ret != LZMA_OK) {
+                lzma_end(&strm);
+                return false;
+            }
+        }
+        offset += slice;
+    }
+    if ((uint64_t)len > reported) {
+        backend_prog_credit(cb, (uint64_t)len - reported);
     }
     lzma_end(&strm);
     return true;
+}
+
+bool lzma2_compress_buf(const uint8_t *src, size_t len, int level, kram_buf_t *dst) {
+    return lzma2_compress_buf_prog(src, len, level, dst, NULL);
 }
 
 bool lzma2_decompress_buf(const uint8_t *src, size_t len, kram_buf_t *dst) {
@@ -129,27 +229,61 @@ static bool wants_rans_compete(kram_sclass_t sc) {
             sc == SCLASS_AUDIO_RESIDUALS || sc == SCLASS_PREFLATE_CORR);
 }
 
-bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram_mode_t mode,
-                          kram_codec_t *out_codec, kram_buf_t *out_data) {
+static void backend_cpu_weights(kram_sclass_t sc, size_t len, kram_mode_t mode,
+                                uint64_t *wz, uint64_t *wl, uint64_t *wr0, uint64_t *wr1) {
+    *wz = 0; *wl = 0; *wr0 = 0; *wr1 = 0;
+    if (len == 0) return;
+    if (sc == SCLASS_JPEG_CODED) {
+        *wz = 5;
+        return;
+    }
+    *wz = (mode == MODE_FAST) ? 10 : ((mode == MODE_BALANCED) ? 25 : 30);
+    if (mode != MODE_FAST) {
+        bool use_lzma = (mode != MODE_BALANCED) ||
+                        (sc != SCLASS_AUDIO_RESIDUALS && sc != SCLASS_RAW_BINARY);
+        if (use_lzma) *wl = 65;
+    }
+    if (wants_rans_compete(sc)) {
+        *wr0 = 4;
+        if (mode != MODE_FAST && len >= 256) *wr1 = 6;
+    }
+}
+
+uint64_t backend_cpu_work_units(kram_sclass_t sc, size_t len, kram_mode_t mode) {
+    uint64_t wz, wl, wr0, wr1;
+    backend_cpu_weights(sc, len, mode, &wz, &wl, &wr0, &wr1);
+    return (uint64_t)len * (wz + wl + wr0 + wr1) + 4096ULL;
+}
+
+bool backend_compress_cpu_prog(kram_sclass_t sc, const uint8_t *raw, size_t len, kram_mode_t mode,
+                               kram_codec_t *out_codec, kram_buf_t *out_data,
+                               kram_prog_span_t *span) {
     buf_init(out_data);
     if (len == 0) {
         *out_codec = CODEC_STORE;
+        kram_prog_span_add(span, 4096ULL);
         return true;
     }
+
+    uint64_t wz, wl, wr0, wr1;
+    backend_cpu_weights(sc, len, mode, &wz, &wl, &wr0, &wr1);
 
     /* Already tightly entropy-coded streams: check fast Zstd vs Store only */
     if (sc == SCLASS_JPEG_CODED) {
         kram_buf_t cand;
         buf_init(&cand);
         int zl = (mode == MODE_FAST) ? 1 : 9;
-        if (zstd_compress_buf(raw, len, zl, false, &cand) && cand.len + 16 < len) {
+        backend_prog_cb_t cb = { span, wz };
+        if (zstd_compress_buf_prog(raw, len, zl, false, &cand, &cb) && cand.len + 16 < len) {
             *out_codec = CODEC_ZSTD;
             *out_data = cand;
+            kram_prog_span_add(span, 4096ULL);
             return true;
         }
         buf_free(&cand);
         *out_codec = CODEC_STORE;
         buf_append(out_data, raw, len);
+        kram_prog_span_add(span, 4096ULL);
         return true;
     }
 
@@ -164,7 +298,8 @@ bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram
         bool ldm = (mode != MODE_FAST);
         kram_buf_t cand;
         buf_init(&cand);
-        if (zstd_compress_buf(raw, len, zlvl, ldm, &cand) && cand.len < best.len) {
+        backend_prog_cb_t cb = { span, wz };
+        if (zstd_compress_buf_prog(raw, len, zlvl, ldm, &cand, &cb) && cand.len < best.len) {
             buf_free(&best);
             best = cand;
             best_codec = CODEC_ZSTD;
@@ -174,26 +309,22 @@ bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram
     }
 
     /* Candidate 2: LZMA2 (in Balanced, Max, Neural fallback) */
-    if (mode != MODE_FAST) {
+    if (wl > 0) {
         int llvl = (mode == MODE_BALANCED) ? 6 : 9;
-        /* In Balanced mode, only run LZMA2 where it shines (text, code, xml, exe, structured, columns, float, pixels) */
-        bool use_lzma = (mode != MODE_BALANCED) ||
-                        (sc != SCLASS_AUDIO_RESIDUALS && sc != SCLASS_RAW_BINARY);
-        if (use_lzma) {
-            kram_buf_t cand;
-            buf_init(&cand);
-            if (lzma2_compress_buf(raw, len, llvl, &cand) && cand.len < best.len) {
-                buf_free(&best);
-                best = cand;
-                best_codec = CODEC_LZMA2;
-            } else {
-                buf_free(&cand);
-            }
+        kram_buf_t cand;
+        buf_init(&cand);
+        backend_prog_cb_t cb = { span, wl };
+        if (lzma2_compress_buf_prog(raw, len, llvl, &cand, &cb) && cand.len < best.len) {
+            buf_free(&best);
+            best = cand;
+            best_codec = CODEC_LZMA2;
+        } else {
+            buf_free(&cand);
         }
     }
 
     /* Candidate 3: Order-0 & Order-1 rANS (#3 Upgrade competition!) */
-    if (wants_rans_compete(sc)) {
+    if (wr0 > 0) {
         kram_buf_t cand0;
         buf_init(&cand0);
         if (rans_compress_o0(raw, len, &cand0) && cand0.len < best.len) {
@@ -203,7 +334,8 @@ bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram
         } else {
             buf_free(&cand0);
         }
-        if (mode != MODE_FAST && len >= 256) {
+        kram_prog_span_add(span, (uint64_t)len * wr0);
+        if (wr1 > 0) {
             kram_buf_t cand1;
             buf_init(&cand1);
             if (rans_compress_o1(raw, len, &cand1) && cand1.len < best.len) {
@@ -213,12 +345,19 @@ bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram
             } else {
                 buf_free(&cand1);
             }
+            kram_prog_span_add(span, (uint64_t)len * wr1);
         }
     }
 
+    kram_prog_span_add(span, 4096ULL);
     *out_codec = best_codec;
     *out_data = best;
     return true;
+}
+
+bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram_mode_t mode,
+                          kram_codec_t *out_codec, kram_buf_t *out_data) {
+    return backend_compress_cpu_prog(sc, raw, len, mode, out_codec, out_data, NULL);
 }
 
 bool backend_decompress_cpu(kram_codec_t codec, const uint8_t *comp, size_t len, kram_buf_t *out_raw) {

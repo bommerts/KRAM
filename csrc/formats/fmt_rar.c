@@ -620,7 +620,8 @@ static void rar5_emit_block(kram_buf_t *out, const rar5_tok_t *toks, size_t ntok
     buf_free(&pay);
 }
 
-static void rar5_compress(const uint8_t *src, size_t len, uint8_t dict_bits, int max_chain, kram_buf_t *out) {
+static void rar5_compress(const uint8_t *src, size_t len, uint8_t dict_bits, int max_chain,
+                          kram_buf_t *out, kram_prog_span_t *span) {
     const size_t dict_size = (size_t)131072u << dict_bits; /* 128 KB << dict_bits */
     const size_t blk_cap = 65536;
     const size_t max_match = 2048;
@@ -634,7 +635,7 @@ static void rar5_compress(const uint8_t *src, size_t len, uint8_t dict_bits, int
     uint32_t old_dist[4] = {0, 0, 0, 0};
     uint32_t last_len = 0;
 
-    size_t ntoks = 0, pos = 0;
+    size_t ntoks = 0, pos = 0, last_rep = 0;
     while (pos < len) {
         size_t best_len = 0, best_dist = 0;
         int best_old = -1;
@@ -752,8 +753,15 @@ static void rar5_compress(const uint8_t *src, size_t len, uint8_t dict_bits, int
             rar5_emit_block(out, toks, ntoks, pos >= len);
             ntoks = 0;
         }
+        if (span && pos - last_rep >= 131072) {
+            kram_prog_span_add(span, (uint64_t)(pos - last_rep));
+            last_rep = pos;
+        }
     }
     if (ntoks > 0) rar5_emit_block(out, toks, ntoks, true);
+    if (span && len > last_rep) {
+        kram_prog_span_add(span, (uint64_t)(len - last_rep));
+    }
 
     free(toks);
     free(head);
@@ -788,6 +796,7 @@ typedef struct {
     const kram_in_list_t *list;
     rar_pack_work_t *work;
     kram_mode_t mode;
+    kram_prog_span_t *span;
 } rar_pack_ctx_t;
 
 static void par_rar5_compress(size_t i, void *arg) {
@@ -817,18 +826,20 @@ static void par_rar5_compress(size_t i, void *arg) {
 
         kram_buf_t c;
         buf_init_cap(&c, raw.len / 2 + 256);
-        rar5_compress(raw.data, raw.len, db, chain, &c);
+        rar5_compress(raw.data, raw.len, db, chain, &c, ctx->span);
         if (c.len < raw.len) {
             w->comp = c;
             w->method = 3;
             w->dict_bits = db;
             buf_free(&raw);
+            kram_prog_span_add(ctx->span, 4096ULL);
             w->ok = true;
             return;
         }
         buf_free(&c);
     }
 
+    kram_prog_span_add(ctx->span, 4096ULL);
     w->comp = raw;
     w->method = 0;
     w->dict_bits = 0;
@@ -841,9 +852,16 @@ bool rar_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kra
     if (!fl_in || fl_in->count == 0) return false;
     const kram_in_list_t fl = *fl_in;
 
+    uint64_t total_units = 0;
+    for (size_t i = 0; i < fl.count; i++) total_units += fl.items[i].size + 4096ULL;
+
     rar_pack_work_t *work = (rar_pack_work_t *)calloc(fl.count, sizeof(rar_pack_work_t));
-    rar_pack_ctx_t ctx = { &fl, work, mode };
+    kram_prog_span_t span;
+    kram_prog_span_init(&span, 0.02, 0.90, total_units, "Compressing RAR5 entries...");
+    rar_pack_ctx_t ctx = { &fl, work, mode, &span };
     kram_parallel_for(fl.count, kram_cpu_count(), par_rar5_compress, &ctx);
+
+    kram_progress_report(0.92, "Building RAR5 blocks...");
 
     uint64_t total_raw = 0;
     size_t est = 256;
@@ -900,7 +918,7 @@ bool rar_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kra
     uint8_t end_body[3] = { 5, 0, 0 };
     rar5_append_block(&out, end_body, sizeof(end_body));
 
-    bool wrote = kram_write_file(output_path, out.data, out.len);
+    bool wrote = kram_write_file_prog(output_path, out.data, out.len, 0.95, 0.05, "Writing RAR5 archive...");
     double elapsed = kram_now_sec() - t0;
 
     if (stats) {
@@ -910,6 +928,7 @@ bool rar_arc_pack_list(const kram_in_list_t *fl_in, const char *output_path, kra
         stats->dedup_saved_bytes = 0;
         stats->elapsed_sec = elapsed;
     }
+    if (wrote) kram_progress_report(1.0, "Done");
     if (!quiet && wrote) {
         double mb = (double)total_raw / 1048576.0;
         double ratio = total_raw ? (100.0 * (double)out.len / (double)total_raw) : 0.0;

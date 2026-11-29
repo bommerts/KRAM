@@ -32,8 +32,8 @@ extern "C" {
 
 #define KRAM_APP_VERSION_MAJOR 1
 #define KRAM_APP_VERSION_MINOR 0
-#define KRAM_APP_VERSION_PATCH 1
-#define KRAM_APP_VERSION       "1.0.1"
+#define KRAM_APP_VERSION_PATCH 2
+#define KRAM_APP_VERSION       "1.0.2"
 #define KRAM_GITHUB_REPO       "bommerts/KRAM"
 
 #define KRAM_MAGIC "KRAM\x02\x00"
@@ -122,6 +122,26 @@ int kram_cpu_count(void);
 
 typedef void (*kram_par_fn)(size_t idx, void *ctx);
 void kram_parallel_for(size_t count, int max_threads, kram_par_fn fn, void *ctx);
+
+/* Thread-safe real-time progress reporting */
+typedef void (*kram_progress_fn)(double fraction, const char *stage, void *ctx);
+void kram_progress_set(kram_progress_fn fn, void *ctx);
+bool kram_progress_active(void);
+void kram_progress_report(double fraction, const char *stage);
+
+typedef struct {
+    double           base_frac;
+    double           span_frac;
+    uint64_t         total_units;
+    volatile int64_t done_units;
+    const char      *stage;
+} kram_prog_span_t;
+
+void kram_prog_span_init(kram_prog_span_t *sp, double base_frac, double span_frac,
+                         uint64_t total_units, const char *stage);
+void kram_prog_span_add(kram_prog_span_t *sp, uint64_t delta_units);
+bool kram_write_file_prog(const char *path, const uint8_t *data, size_t len,
+                          double base_frac, double span_frac, const char *stage);
 
 /* ============================================================================
  * Core Format Enums
@@ -384,6 +404,10 @@ bool zstd_decompress_buf(const uint8_t *src, size_t len, kram_buf_t *dst);
 bool lzma2_compress_buf(const uint8_t *src, size_t len, int level, kram_buf_t *dst);
 bool lzma2_decompress_buf(const uint8_t *src, size_t len, kram_buf_t *dst);
 
+uint64_t backend_cpu_work_units(kram_sclass_t sc, size_t len, kram_mode_t mode);
+bool backend_compress_cpu_prog(kram_sclass_t sc, const uint8_t *raw, size_t len, kram_mode_t mode,
+                               kram_codec_t *out_codec, kram_buf_t *out_data,
+                               kram_prog_span_t *span);
 bool backend_compress_cpu(kram_sclass_t sc, const uint8_t *raw, size_t len, kram_mode_t mode,
                           kram_codec_t *out_codec, kram_buf_t *out_data);
 bool backend_decompress_cpu(kram_codec_t codec, const uint8_t *comp, size_t len, kram_buf_t *out_raw);

@@ -770,9 +770,31 @@ typedef struct {
     HWND h_open, h_close;
     double start_sec;
     int anim_tick;
+    volatile LONG pct_x100; /* -1 = indeterminate, 0..10000 = 0.00%..100.00% */
+    CRITICAL_SECTION stage_cs;
+    char stage_text[128];
     bool finished;
     bool done;
 } prog_dlg_state_t;
+
+static void gui_pack_progress_cb(double fraction, const char *stage, void *ctx) {
+    prog_dlg_state_t *st = (prog_dlg_state_t *)ctx;
+    if (!st) return;
+    if (fraction < 0.0) fraction = 0.0;
+    if (fraction > 1.0) fraction = 1.0;
+    LONG next_v = (LONG)(fraction * 10000.0 + 0.5);
+    if (next_v > 10000) next_v = 10000;
+    for (;;) {
+        LONG cur = st->pct_x100;
+        if (next_v <= cur) break;
+        if (InterlockedCompareExchange(&st->pct_x100, next_v, cur) == cur) break;
+    }
+    if (stage && stage[0]) {
+        EnterCriticalSection(&st->stage_cs);
+        snprintf(st->stage_text, sizeof(st->stage_text), "%s", stage);
+        LeaveCriticalSection(&st->stage_cs);
+    }
+}
 
 static DWORD WINAPI prog_worker_thread(LPVOID arg) {
     prog_dlg_state_t *st = (prog_dlg_state_t *)arg;
@@ -781,8 +803,11 @@ static DWORD WINAPI prog_worker_thread(LPVOID arg) {
 
     if (t->kind == OP_PACK_MULTI) {
         kram_pack_stats_t ps = {0};
+        kram_progress_set(gui_pack_progress_cb, st);
         t->ok = kram_arc_pack_multi(t->in_paths, t->n_in_paths, t->out_path, t->fmt, t->mode, &t->nopts, &ps, true);
+        kram_progress_set(NULL, NULL);
         if (t->ok) {
+            InterlockedExchange(&st->pct_x100, 10000);
             double r_mb = (double)ps.total_raw_bytes / 1048576.0;
             double a_mb = (double)ps.archive_bytes / 1048576.0;
             double saved = ps.total_raw_bytes ? (100.0 * (1.0 - (double)ps.archive_bytes / (double)ps.total_raw_bytes)) : 0.0;
@@ -922,29 +947,75 @@ static LRESULT CALLBACK prog_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             RECT sr = { gui_dpi(20), gui_dpi(46), rc.right - gui_dpi(20), gui_dpi(66) };
             DrawTextW(mem, wsub, -1, &sr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
 
-            /* Progress bar track */
-            RECT bar = { gui_dpi(20), gui_dpi(76), rc.right - gui_dpi(20), gui_dpi(94) };
-            gui_fill_round_rect(mem, &bar, gui_dpi(7), g_theme.bg_elevated, g_theme.border);
+            /* Progress bar track + percentage complete */
+            LONG p100 = InterlockedCompareExchange(&st->pct_x100, 0, 0);
+            bool has_pct = (p100 >= 0);
 
-            if (!st->finished) {
-                int bw = bar.right - bar.left - 4;
-                int seg = bw / 3;
-                int pos = (st->anim_tick * gui_dpi(10)) % (bw + seg) - seg;
-                RECT fill = { bar.left + 2 + (pos < 0 ? 0 : pos), bar.top + 2,
-                              bar.left + 2 + ((pos + seg > bw) ? bw : pos + seg), bar.bottom - 2 };
-                if (fill.right > fill.left) {
-                    gui_fill_round_rect(mem, &fill, gui_dpi(6), g_theme.accent, CLR_NONE);
+            if (has_pct || (st->finished && st->task->ok)) {
+                double pct = 0.0;
+                if (st->finished) {
+                    pct = st->task->ok ? 100.0 : (double)p100 / 100.0;
+                } else {
+                    pct = (double)p100 / 100.0;
                 }
+                if (pct < 0.0) pct = 0.0;
+                if (pct > 100.0) pct = 100.0;
+                int pct_int = st->finished ? (st->task->ok ? 100 : (int)(pct + 0.5)) : (int)pct;
+                if (!st->finished && pct_int > 99) pct_int = 99;
+
+                RECT bar = { gui_dpi(20), gui_dpi(76), rc.right - gui_dpi(72), gui_dpi(94) };
+                gui_fill_round_rect(mem, &bar, gui_dpi(7), g_theme.bg_elevated, g_theme.border);
+
+                int bw = bar.right - bar.left - 4;
+                int fill_w = (st->finished && st->task->ok) ? bw : (int)((double)bw * (pct / 100.0) + 0.5);
+                if (fill_w > bw) fill_w = bw;
+                if (fill_w > 0 || (pct > 0.0 && bw > 0)) {
+                    int min_w = gui_dpi(8);
+                    if (fill_w < min_w) fill_w = (min_w < bw) ? min_w : bw;
+                    RECT fill = { bar.left + 2, bar.top + 2, bar.left + 2 + fill_w, bar.bottom - 2 };
+                    COLORREF col = st->finished ? (st->task->ok ? g_theme.success : g_theme.danger) : g_theme.accent;
+                    gui_fill_round_rect(mem, &fill, gui_dpi(6), col, CLR_NONE);
+                }
+
+                wchar_t pctbuf[32];
+                swprintf(pctbuf, 32, L"%d%%", pct_int);
+                SelectObject(mem, g_theme.font_ui_bold);
+                SetTextColor(mem, st->finished ? (st->task->ok ? g_theme.success : g_theme.danger) : g_theme.text_primary);
+                RECT pct_rc = { rc.right - gui_dpi(66), gui_dpi(72), rc.right - gui_dpi(20), gui_dpi(98) };
+                DrawTextW(mem, pctbuf, -1, &pct_rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             } else {
-                RECT fill = { bar.left + 2, bar.top + 2, bar.right - 2, bar.bottom - 2 };
-                gui_fill_round_rect(mem, &fill, gui_dpi(6), st->task->ok ? g_theme.success : g_theme.danger, CLR_NONE);
+                RECT bar = { gui_dpi(20), gui_dpi(76), rc.right - gui_dpi(20), gui_dpi(94) };
+                gui_fill_round_rect(mem, &bar, gui_dpi(7), g_theme.bg_elevated, g_theme.border);
+                if (!st->finished) {
+                    int bw = bar.right - bar.left - 4;
+                    int seg = bw / 3;
+                    int pos = (st->anim_tick * gui_dpi(10)) % (bw + seg) - seg;
+                    RECT fill = { bar.left + 2 + (pos < 0 ? 0 : pos), bar.top + 2,
+                                  bar.left + 2 + ((pos + seg > bw) ? bw : pos + seg), bar.bottom - 2 };
+                    if (fill.right > fill.left) {
+                        gui_fill_round_rect(mem, &fill, gui_dpi(6), g_theme.accent, CLR_NONE);
+                    }
+                } else {
+                    RECT fill = { bar.left + 2, bar.top + 2, bar.right - 2, bar.bottom - 2 };
+                    gui_fill_round_rect(mem, &fill, gui_dpi(6), g_theme.danger, CLR_NONE);
+                }
             }
 
             /* Status / summary text */
             wchar_t msgbuf[512];
             if (!st->finished) {
                 double el = kram_now_sec() - st->start_sec;
-                swprintf(msgbuf, 512, L"Running multi-threaded compression engine...  Elapsed: %.1fs", el);
+                if (has_pct) {
+                    char stage_copy[128];
+                    EnterCriticalSection(&st->stage_cs);
+                    snprintf(stage_copy, sizeof(stage_copy), "%s", st->stage_text);
+                    LeaveCriticalSection(&st->stage_cs);
+                    wchar_t wstage[128];
+                    gui_a2w(stage_copy[0] ? stage_copy : "Compressing archive...", wstage, 128);
+                    swprintf(msgbuf, 512, L"%ls  Elapsed: %.1fs", wstage, el);
+                } else {
+                    swprintf(msgbuf, 512, L"Running multi-threaded compression engine...  Elapsed: %.1fs", el);
+                }
             } else {
                 gui_a2w(st->task->summary, msgbuf, 512);
             }
@@ -1002,6 +1073,9 @@ bool gui_run_progress_dialog(HWND owner, gui_op_task_t *task) {
     prog_dlg_state_t st;
     memset(&st, 0, sizeof(st));
     st.task = task;
+    st.pct_x100 = (task->kind == OP_PACK_MULTI) ? 0 : -1;
+    InitializeCriticalSection(&st.stage_cs);
+    snprintf(st.stage_text, sizeof(st.stage_text), "Preparing files...");
     RECT wr = { 0, 0, gui_dpi(506), gui_dpi(202) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
@@ -1011,6 +1085,7 @@ bool gui_run_progress_dialog(HWND owner, gui_op_task_t *task) {
                                 owner, NULL, g_hinst, &st);
     center_window(hwnd, owner);
     run_modal_loop(hwnd, owner, &st.done);
+    DeleteCriticalSection(&st.stage_cs);
     return task->ok;
 }
 
