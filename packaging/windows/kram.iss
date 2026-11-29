@@ -1,12 +1,12 @@
 ; ============================================================================
 ; KRAM Archiver - Windows x64 Installer Script (Inno Setup 6)
-; Builds: dist\KRAM-Setup-1.0.2-x64.exe
+; Builds: dist\KRAM-Setup-1.0.3-x64.exe
 ; Supports per-user zero-UAC install, Windows 11 + Classic Explorer menus,
 ; .kram/.krm file associations, PATH registration, and silent auto-updates.
 ; ============================================================================
 
 #define MyAppName      "KRAM Archiver"
-#define MyAppVersion   "1.0.2"
+#define MyAppVersion   "1.0.3"
 #define MyAppPublisher "KRAM"
 #define MyAppURL       "https://github.com/bommerts/KRAM"
 #define MyAppExeName   "kramgui.exe"
@@ -20,11 +20,10 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}/releases
-DefaultDirName={autopf}\{#MyAppName}
+DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\dist
@@ -52,12 +51,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "..\..\kram.exe";                       DestDir: "{app}";           Flags: ignoreversion
 Source: "..\..\kramgui.exe";                    DestDir: "{app}";           Flags: ignoreversion
-Source: "..\..\KramShellExt.dll";               DestDir: "{app}";           Flags: ignoreversion restartreplace
+Source: "..\..\KramShellExt.dll";               DestDir: "{app}";           Flags: ignoreversion; BeforeInstall: RenameLockedShellExt
 Source: "..\..\shell_pkg\AppxManifest.xml";     DestDir: "{app}\shell_pkg"; Flags: ignoreversion
 Source: "..\..\shell_pkg\Square150x150Logo.png"; DestDir: "{app}\shell_pkg"; Flags: ignoreversion
 Source: "..\..\shell_pkg\Square44x44Logo.png";  DestDir: "{app}\shell_pkg"; Flags: ignoreversion
 Source: "..\..\shell_pkg\StoreLogo.png";        DestDir: "{app}\shell_pkg"; Flags: ignoreversion
 Source: "..\..\README.md";                      DestDir: "{app}";           Flags: ignoreversion
+
+[UninstallDelete]
+Type: files; Name: "{app}\KramShellExt.dll.old*"
 
 [Icons]
 Name: "{group}\{#MyAppName}";                Filename: "{app}\{#MyAppExeName}"
@@ -78,20 +80,44 @@ begin
   Result := (ExpandConstant('{param:KRAMUPDATE|0}') = '1');
 end;
 
+procedure RenameLockedShellExt;
+var
+  FilePath, OldPath: String;
+  I: Integer;
+begin
+  FilePath := ExpandConstant('{app}\KramShellExt.dll');
+  if not FileExists(FilePath) then
+    Exit;
+  if DeleteFile(FilePath) then
+    Exit;
+  for I := 1 to 9 do
+  begin
+    OldPath := FilePath + '.old' + IntToStr(I);
+    DeleteFile(OldPath);
+    if not FileExists(OldPath) then
+    begin
+      if RenameFile(FilePath, OldPath) then
+        Exit;
+    end;
+  end;
+end;
+
+procedure CleanupOldShellExt(const Dir: String);
+var
+  I: Integer;
+begin
+  for I := 1 to 9 do
+    DeleteFile(Dir + '\KramShellExt.dll.old' + IntToStr(I));
+end;
+
 function EnvRootKey: Integer;
 begin
-  if IsAdminInstallMode then
-    Result := HKEY_LOCAL_MACHINE
-  else
-    Result := HKEY_CURRENT_USER;
+  Result := HKEY_CURRENT_USER;
 end;
 
 function EnvSubKey: String;
 begin
-  if IsAdminInstallMode then
-    Result := 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
-  else
-    Result := 'Environment';
+  Result := 'Environment';
 end;
 
 procedure AddAppToPath(const Dir: String);
@@ -143,8 +169,12 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addpath') then
-    AddAppToPath(ExpandConstant('{app}'));
+  if CurStep = ssPostInstall then
+  begin
+    CleanupOldShellExt(ExpandConstant('{app}'));
+    if WizardIsTaskSelected('addpath') then
+      AddAppToPath(ExpandConstant('{app}'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

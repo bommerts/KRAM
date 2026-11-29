@@ -154,11 +154,21 @@ typedef struct {
     char preview_name[260];
     kram_buf_t preview_data;
 
-    /* Pending auto-update installer downloaded in background */
+    /* Pending auto-update banner & prompt state */
+    int     upd_state; /* 0 = none, 1 = downloading, 2 = ready, 3 = installing */
+    wchar_t upd_version[64];
     wchar_t pending_upd_installer[MAX_PATH * 2];
+    bool    upd_prompt_pending;
+    bool    upd_prompt_shown;
+    RECT    rc_upd_banner;
+    RECT    rc_upd_btn_install;
+    RECT    rc_upd_btn_dismiss;
+    int     upd_hover; /* -1 = none, 0 = install, 1 = dismiss */
 } main_state_t;
 
-#define WM_KRAM_AUTO_UPDATE_READY (WM_APP + 30)
+#define WM_KRAM_AUTO_UPDATE_READY  (WM_APP + 30)
+#define WM_KRAM_UPDATE_FOUND       (WM_APP + 31)
+#define WM_KRAM_SHOW_UPDATE_PROMPT (WM_APP + 32)
 
 typedef struct {
     wchar_t version[64];
@@ -168,7 +178,7 @@ typedef struct {
 static DWORD WINAPI startup_update_worker(LPVOID arg) {
     HWND main_hwnd = (HWND)arg;
     /* Brief delay so initial window paint & folder scan stay instant */
-    Sleep(1500);
+    Sleep(1200);
     if (!IsWindow(main_hwnd) || !g_auto_update) return 0;
 
     gui_update_info_t info;
@@ -176,9 +186,20 @@ static DWORD WINAPI startup_update_worker(LPVOID arg) {
         return 0;
     }
 
+    /* Immediately show the "Update available" notice on the main screen while downloading */
+    startup_upd_ready_t *found = (startup_upd_ready_t *)calloc(1, sizeof(startup_upd_ready_t));
+    if (found) {
+        gui_a2w(info.latest_version, found->version, 64);
+        if (!IsWindow(main_hwnd) || !PostMessageW(main_hwnd, WM_KRAM_UPDATE_FOUND, 1, (LPARAM)found)) {
+            free(found);
+            return 0;
+        }
+    }
+
     wchar_t inst_path[MAX_PATH * 2] = {0};
     char err[256] = {0};
     if (!gui_updater_download(&info, inst_path, MAX_PATH * 2, err, sizeof(err))) {
+        if (IsWindow(main_hwnd)) PostMessageW(main_hwnd, WM_KRAM_UPDATE_FOUND, 0, 0);
         return 0;
     }
 
@@ -1041,8 +1062,30 @@ static void layout_main(main_state_t *st, int cw, int ch) {
     SetRect(&st->rc_filter_box, fx, ny, fx + filt_w, ny + nh);
     MoveWindow(st->h_filter, fx + gui_dpi(26), edit_y, filt_w - gui_dpi(32), edit_h, TRUE);
 
+    /* Optional Update Available Banner Strip */
+    int h_upd = (st->upd_state > 0) ? gui_dpi(36) : 0;
+    if (h_upd > 0) {
+        SetRect(&st->rc_upd_banner, 0, st->rc_nav.bottom, cw, st->rc_nav.bottom + h_upd);
+        if (st->upd_state == 2) {
+            int bh = gui_dpi(24);
+            int by = st->rc_upd_banner.top + (h_upd - bh) / 2;
+            int dw = gui_dpi(72);
+            int iw = gui_dpi(104);
+            int rx_b = cw - gui_dpi(12);
+            SetRect(&st->rc_upd_btn_dismiss, rx_b - dw, by, rx_b, by + bh);
+            SetRect(&st->rc_upd_btn_install, rx_b - dw - gui_dpi(8) - iw, by, rx_b - dw - gui_dpi(8), by + bh);
+        } else {
+            SetRectEmpty(&st->rc_upd_btn_install);
+            SetRectEmpty(&st->rc_upd_btn_dismiss);
+        }
+    } else {
+        SetRectEmpty(&st->rc_upd_banner);
+        SetRectEmpty(&st->rc_upd_btn_install);
+        SetRectEmpty(&st->rc_upd_btn_dismiss);
+    }
+
     /* 3-Pane Body */
-    int body_top = st->rc_nav.bottom;
+    int body_top = st->rc_nav.bottom + h_upd;
     int body_bot = st->rc_status.top;
     int body_h = body_bot - body_top;
     if (body_h < 10) body_h = 10;
@@ -1197,6 +1240,62 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
                          (st->rc_filter_box.top + st->rc_filter_box.bottom) / 2,
                          gui_dpi(14), VICON_SEARCH, g_theme.text_muted);
     MoveToEx(mem, 0, st->rc_nav.bottom - 1, NULL); LineTo(mem, cw, st->rc_nav.bottom - 1);
+
+    /* 3b. Update Available Notification Banner (when a newer release is detected) */
+    if (st->upd_state > 0 && !IsRectEmpty(&st->rc_upd_banner)) {
+        HBRUSH br_ub = CreateSolidBrush(g_theme.bg_selected);
+        FillRect(mem, &st->rc_upd_banner, br_ub);
+        DeleteObject(br_ub);
+
+        /* Left accent stripe */
+        HBRUSH br_ac = CreateSolidBrush(g_theme.accent);
+        RECT stripe = { 0, st->rc_upd_banner.top, gui_dpi(4), st->rc_upd_banner.bottom };
+        FillRect(mem, &stripe, br_ac);
+        DeleteObject(br_ac);
+
+        int ucy = (st->rc_upd_banner.top + st->rc_upd_banner.bottom) / 2;
+        gui_draw_vector_icon(mem, gui_dpi(20), ucy, gui_dpi(16),
+                             (st->upd_state == 2) ? VICON_CHECK_CIRCLE : VICON_INFO,
+                             (st->upd_state == 2) ? g_theme.success : g_theme.accent);
+
+        RECT upill = { gui_dpi(34), ucy - gui_dpi(10), gui_dpi(156), ucy + gui_dpi(10) };
+        gui_draw_pill(mem, &upill, L"UPDATE AVAILABLE", g_theme.accent, RGB(255, 255, 255));
+
+        wchar_t umsg[256], wcur[32];
+        gui_a2w(KRAM_APP_VERSION, wcur, 32);
+        const wchar_t *uv = st->upd_version[0] ? st->upd_version : L"new";
+        if (st->upd_state == 1) {
+            swprintf(umsg, 256, L"KRAM v%s is available  -  Downloading update...", uv);
+        } else if (st->upd_state == 2) {
+            swprintf(umsg, 256, L"KRAM v%s is ready to install  (currently v%s)", uv, wcur);
+        } else {
+            swprintf(umsg, 256, L"Installing KRAM v%s...  KRAM will restart automatically.", uv);
+        }
+
+        int text_right = (st->upd_state == 2) ? (st->rc_upd_btn_install.left - gui_dpi(12)) : (cw - gui_dpi(16));
+        RECT utr = { gui_dpi(166), st->rc_upd_banner.top, text_right, st->rc_upd_banner.bottom };
+        SelectObject(mem, g_theme.font_ui_bold);
+        SetTextColor(mem, g_theme.text_primary);
+        DrawTextW(mem, umsg, -1, &utr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+        if (st->upd_state == 2) {
+            /* Primary "Install Now" button */
+            gui_fill_round_rect(mem, &st->rc_upd_btn_install, gui_dpi(5),
+                                (st->upd_hover == 0) ? g_theme.accent_hover : g_theme.accent, CLR_NONE);
+            SelectObject(mem, g_theme.font_ui_bold);
+            SetTextColor(mem, g_theme.accent_text);
+            DrawTextW(mem, L"Install Now", -1, &st->rc_upd_btn_install, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            /* Secondary "Dismiss" button */
+            gui_fill_round_rect(mem, &st->rc_upd_btn_dismiss, gui_dpi(5),
+                                (st->upd_hover == 1) ? g_theme.bg_hover : g_theme.bg_elevated,
+                                g_theme.border_strong);
+            SelectObject(mem, g_theme.font_ui_small);
+            SetTextColor(mem, g_theme.text_primary);
+            DrawTextW(mem, L"Dismiss", -1, &st->rc_upd_btn_dismiss, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        MoveToEx(mem, 0, st->rc_upd_banner.bottom - 1, NULL); LineTo(mem, cw, st->rc_upd_banner.bottom - 1);
+    }
 
     /* 4. Left Sidebar */
     if (st->show_sidebar) {
@@ -1883,6 +1982,44 @@ static void handle_command(main_state_t *st, int id) {
     }
 }
 
+static void main_relayout_and_paint(main_state_t *st) {
+    if (!st || !IsWindow(st->hwnd)) return;
+    RECT rc;
+    GetClientRect(st->hwnd, &rc);
+    layout_main(st, rc.right, rc.bottom);
+    InvalidateRect(st->hwnd, NULL, FALSE);
+}
+
+static void main_launch_pending_update(main_state_t *st) {
+    if (!st || !st->pending_upd_installer[0]) return;
+    st->upd_state = 3;
+    main_relayout_and_paint(st);
+    UpdateWindow(st->hwnd);
+
+    char err[256] = {0};
+    if (gui_updater_launch_installer(st->pending_upd_installer, err, sizeof(err))) {
+        PostMessageW(st->hwnd, WM_CLOSE, 0, 0);
+    } else {
+        st->upd_state = 2;
+        main_relayout_and_paint(st);
+        wchar_t we[320];
+        gui_a2w(err[0] ? err : "Failed to launch update installer.", we, 320);
+        gui_msgbox(st->hwnd, we, L"KRAM Updater", MB_ICONERROR);
+    }
+}
+
+void gui_main_notify_update_ready(HWND main_hwnd, const wchar_t *version, const wchar_t *installer_path) {
+    if (!g_main || g_main->hwnd != main_hwnd || !installer_path || !installer_path[0]) return;
+    g_main->upd_state = 2;
+    g_main->upd_prompt_shown = true;
+    g_main->upd_prompt_pending = false;
+    if (version) wcsncpy(g_main->upd_version, version, 63);
+    g_main->upd_version[63] = 0;
+    wcsncpy(g_main->pending_upd_installer, installer_path, MAX_PATH * 2 - 1);
+    g_main->pending_upd_installer[MAX_PATH * 2 - 1] = 0;
+    main_relayout_and_paint(g_main);
+}
+
 static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     main_state_t *st = g_main;
     switch (msg) {
@@ -1897,6 +2034,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             st->nav_hover = -1;
             st->sb_hover = -1;
             st->insp_quick_hover = -1;
+            st->upd_hover = -1;
 
             st->menu_tabs[0].label = L"File";
             st->menu_tabs[1].label = L"Commands";
@@ -1976,35 +2114,62 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return 0;
         }
+        case WM_KRAM_UPDATE_FOUND: {
+            startup_upd_ready_t *ev = (startup_upd_ready_t *)lp;
+            if (wp && ev && ev->version[0]) {
+                st->upd_state = 1;
+                wcsncpy(st->upd_version, ev->version, 63);
+                st->upd_version[63] = 0;
+                main_relayout_and_paint(st);
+            } else if (!wp && st->upd_state == 1) {
+                /* Download failed; hide downloading banner cleanly */
+                st->upd_state = 0;
+                main_relayout_and_paint(st);
+            }
+            if (ev) free(ev);
+            return 0;
+        }
         case WM_KRAM_AUTO_UPDATE_READY: {
             startup_upd_ready_t *ev = (startup_upd_ready_t *)lp;
             if (!ev) return 0;
-            if (g_auto_update && ev->installer_path[0]) {
-                if (IsWindowEnabled(hwnd)) {
-                    char err[256] = {0};
-                    if (gui_updater_launch_installer(ev->installer_path, err, sizeof(err))) {
-                        free(ev);
-                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                        return 0;
+            if (ev->installer_path[0]) {
+                st->upd_state = 2;
+                if (ev->version[0]) {
+                    wcsncpy(st->upd_version, ev->version, 63);
+                    st->upd_version[63] = 0;
+                }
+                wcsncpy(st->pending_upd_installer, ev->installer_path, MAX_PATH * 2 - 1);
+                st->pending_upd_installer[MAX_PATH * 2 - 1] = 0;
+                main_relayout_and_paint(st);
+
+                if (!st->upd_prompt_shown) {
+                    if (IsWindowEnabled(hwnd)) {
+                        st->upd_prompt_pending = true;
+                        PostMessageW(hwnd, WM_KRAM_SHOW_UPDATE_PROMPT, 0, 0);
+                    } else {
+                        /* A modal dialog is active; prompt once user returns to main window */
+                        st->upd_prompt_pending = true;
                     }
-                } else {
-                    /* A modal dialog is active; defer launching until window closes or regains control */
-                    wcsncpy(st->pending_upd_installer, ev->installer_path, MAX_PATH * 2 - 1);
                 }
             }
             free(ev);
             return 0;
         }
-        case WM_ENABLE:
-            if (wp && st->pending_upd_installer[0] && g_auto_update) {
-                wchar_t inst[MAX_PATH * 2];
-                wcsncpy(inst, st->pending_upd_installer, MAX_PATH * 2 - 1);
-                inst[MAX_PATH * 2 - 1] = 0;
-                st->pending_upd_installer[0] = 0;
-                char err[256] = {0};
-                if (gui_updater_launch_installer(inst, err, sizeof(err))) {
-                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        case WM_KRAM_SHOW_UPDATE_PROMPT: {
+            if (st->upd_prompt_pending && !st->upd_prompt_shown &&
+                st->upd_state == 2 && st->pending_upd_installer[0] && IsWindowEnabled(hwnd)) {
+                st->upd_prompt_pending = false;
+                st->upd_prompt_shown = true;
+                if (gui_show_update_prompt_dialog(hwnd, st->upd_version)) {
+                    main_launch_pending_update(st);
                 }
+            }
+            return 0;
+        }
+        case WM_ENABLE:
+            if (wp && st->upd_prompt_pending && !st->upd_prompt_shown &&
+                st->upd_state == 2 && st->pending_upd_installer[0]) {
+                PostMessageW(hwnd, WM_KRAM_SHOW_UPDATE_PROMPT, 0, 0);
             }
             return 0;
         case WM_SIZE:
@@ -2041,12 +2206,16 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_MOUSEMOVE: {
             POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-            int om = st->menu_hover, ot = st->tb_hover, on = st->nav_hover, os = st->sb_hover, oq = st->insp_quick_hover;
-            st->menu_hover = st->tb_hover = st->nav_hover = st->sb_hover = st->insp_quick_hover = -1;
+            int om = st->menu_hover, ot = st->tb_hover, on = st->nav_hover, os = st->sb_hover, oq = st->insp_quick_hover, ou = st->upd_hover;
+            st->menu_hover = st->tb_hover = st->nav_hover = st->sb_hover = st->insp_quick_hover = st->upd_hover = -1;
 
             for (int i = 0; i < 5; i++) if (PtInRect(&st->menu_tabs[i].rc, pt)) st->menu_hover = i;
             for (int i = 0; i < st->tb_count; i++) if (PtInRect(&st->tb_btns[i].rc, pt)) st->tb_hover = i;
             for (int i = 0; i < 4; i++) if (PtInRect(&st->nav_rects[i], pt)) st->nav_hover = i;
+            if (st->upd_state == 2) {
+                if (PtInRect(&st->rc_upd_btn_install, pt)) st->upd_hover = 0;
+                else if (PtInRect(&st->rc_upd_btn_dismiss, pt)) st->upd_hover = 1;
+            }
             if (!st->in_archive && !IsRectEmpty(&st->rc_insp_card)) {
                 for (int i = 0; i < 4; i++) if (PtInRect(&st->insp_quick_rc[i], pt)) st->insp_quick_hover = i;
             }
@@ -2064,7 +2233,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
             if (om != st->menu_hover || ot != st->tb_hover || on != st->nav_hover ||
-                os != st->sb_hover || oq != st->insp_quick_hover) {
+                os != st->sb_hover || oq != st->insp_quick_hover || ou != st->upd_hover) {
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -2076,6 +2245,18 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             for (int i = 0; i < st->tb_count; i++) {
                 if (PtInRect(&st->tb_btns[i].rc, pt)) { handle_command(st, st->tb_btns[i].id); return 0; }
+            }
+            if (st->upd_state == 2) {
+                if (PtInRect(&st->rc_upd_btn_install, pt)) {
+                    main_launch_pending_update(st);
+                    return 0;
+                }
+                if (PtInRect(&st->rc_upd_btn_dismiss, pt)) {
+                    st->upd_state = 0;
+                    st->upd_hover = -1;
+                    main_relayout_and_paint(st);
+                    return 0;
+                }
             }
             if (PtInRect(&st->nav_rects[0], pt)) { nav_back(st); return 0; }
             if (PtInRect(&st->nav_rects[1], pt)) { nav_up(st); return 0; }

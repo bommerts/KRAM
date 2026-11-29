@@ -1450,6 +1450,7 @@ typedef struct {
     int     status_kind;
     bool    finished;
     bool    launch_install;
+    wchar_t version[64];
     wchar_t msg[320];
     wchar_t installer_path[MAX_PATH * 2];
 } settings_upd_ev_t;
@@ -1471,12 +1472,13 @@ typedef struct {
 } settings_dlg_state_t;
 
 static void post_upd_ev(HWND dlg, int kind, bool finished, bool launch,
-                        const wchar_t *msg, const wchar_t *inst_path) {
+                        const wchar_t *version, const wchar_t *msg, const wchar_t *inst_path) {
     settings_upd_ev_t *ev = (settings_upd_ev_t *)calloc(1, sizeof(settings_upd_ev_t));
     if (!ev) return;
     ev->status_kind = kind;
     ev->finished = finished;
     ev->launch_install = launch;
+    if (version) wcsncpy(ev->version, version, 63);
     if (msg) wcsncpy(ev->msg, msg, 319);
     if (inst_path) wcsncpy(ev->installer_path, inst_path, MAX_PATH * 2 - 1);
     if (!IsWindow(dlg) || !PostMessageW(dlg, WM_KRAM_SET_UPD_MSG, 0, (LPARAM)ev)) {
@@ -1494,7 +1496,7 @@ static DWORD WINAPI settings_upd_worker(LPVOID arg) {
         wchar_t we[256], msg[320];
         gui_a2w(info.error[0] ? info.error : "Could not check GitHub for updates.", we, 256);
         swprintf(msg, 320, L"Update check failed: %s", we);
-        post_upd_ev(dlg, SET_STATUS_WARN, true, false, msg, NULL);
+        post_upd_ev(dlg, SET_STATUS_WARN, true, false, NULL, msg, NULL);
         return 0;
     }
 
@@ -1503,7 +1505,7 @@ static DWORD WINAPI settings_upd_worker(LPVOID arg) {
         gui_a2w(KRAM_APP_VERSION, wcur, 32);
         gui_a2w(info.latest_version, wlat, 64);
         swprintf(msg, 320, L"KRAM v%s is up to date (latest GitHub release: v%s).", wcur, wlat);
-        post_upd_ev(dlg, SET_STATUS_OK, true, false, msg, NULL);
+        post_upd_ev(dlg, SET_STATUS_OK, true, false, NULL, msg, NULL);
         return 0;
     }
 
@@ -1511,14 +1513,14 @@ static DWORD WINAPI settings_upd_worker(LPVOID arg) {
         wchar_t wlat[64], msg[320];
         gui_a2w(info.latest_version, wlat, 64);
         swprintf(msg, 320, L"KRAM v%s is available on GitHub, but no Windows installer asset was attached.", wlat);
-        post_upd_ev(dlg, SET_STATUS_WARN, true, false, msg, NULL);
+        post_upd_ev(dlg, SET_STATUS_WARN, true, false, wlat, msg, NULL);
         return 0;
     }
 
     wchar_t wlat[64], msg[320];
     gui_a2w(info.latest_version, wlat, 64);
-    swprintf(msg, 320, L"New version KRAM v%s found! Downloading installer from GitHub...", wlat);
-    post_upd_ev(dlg, SET_STATUS_INFO, false, false, msg, NULL);
+    swprintf(msg, 320, L"New version KRAM v%s found! Downloading update from GitHub...", wlat);
+    post_upd_ev(dlg, SET_STATUS_INFO, false, false, wlat, msg, NULL);
 
     wchar_t inst_path[MAX_PATH * 2] = {0};
     char dl_err[256] = {0};
@@ -1526,12 +1528,12 @@ static DWORD WINAPI settings_upd_worker(LPVOID arg) {
         wchar_t we[256];
         gui_a2w(dl_err[0] ? dl_err : "Download failed.", we, 256);
         swprintf(msg, 320, L"Failed downloading KRAM v%s: %s", wlat, we);
-        post_upd_ev(dlg, SET_STATUS_ERR, true, false, msg, NULL);
+        post_upd_ev(dlg, SET_STATUS_ERR, true, false, wlat, msg, NULL);
         return 0;
     }
 
-    swprintf(msg, 320, L"Installing KRAM v%s... KRAM will restart automatically.", wlat);
-    post_upd_ev(dlg, SET_STATUS_OK, true, true, msg, inst_path);
+    swprintf(msg, 320, L"KRAM v%s is downloaded and ready to install.", wlat);
+    post_upd_ev(dlg, SET_STATUS_OK, true, true, wlat, msg, inst_path);
     return 0;
 }
 
@@ -1590,8 +1592,8 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             make_btn(hwnd, ID_SET_EXT_KRAM, L".kram  (Default)", 20,  140, 264, 34);
             make_btn(hwnd, ID_SET_EXT_KRM,  L".krm  (Short)",    296, 140, 264, 34);
 
-            make_btn(hwnd, ID_SET_UPD_ON,   L"On (Auto-Install)", 20,  210, 174, 34);
-            make_btn(hwnd, ID_SET_UPD_OFF,  L"Off (Manual)",      204, 210, 152, 34);
+            make_btn(hwnd, ID_SET_UPD_ON,   L"On (Auto-Check)", 20,  210, 174, 34);
+            make_btn(hwnd, ID_SET_UPD_OFF,  L"Off (Manual)",    204, 210, 152, 34);
             st->h_upd_check = make_btn(hwnd, ID_SET_UPD_CHECK, L"Check for Updates", 368, 210, 192, 34);
 
             st->h_keep_assoc = make_btn(hwnd, ID_SET_KEEP_ASSOC, L"", 20, 434, 540, 28);
@@ -1751,16 +1753,35 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (ev->finished) st->upd_busy = false;
 
             if (ev->launch_install && ev->installer_path[0]) {
-                char lerr[256] = {0};
-                if (gui_updater_launch_installer(ev->installer_path, lerr, sizeof(lerr))) {
-                    free(ev);
-                    st->done = true;
-                    if (st->owner) PostMessageW(st->owner, WM_CLOSE, 0, 0);
-                    return 0;
-                } else {
-                    gui_a2w(lerr[0] ? lerr : "Failed to launch downloaded update installer.", st->status_msg, 320);
-                    st->status_kind = SET_STATUS_ERR;
+                wchar_t inst_copy[MAX_PATH * 2] = {0};
+                wchar_t ver_copy[64] = {0};
+                wcsncpy(inst_copy, ev->installer_path, MAX_PATH * 2 - 1);
+                wcsncpy(ver_copy, ev->version, 63);
+                free(ev);
+                settings_sync_shell_ui(hwnd, st);
+
+                if (st->owner) {
+                    gui_main_notify_update_ready(st->owner, ver_copy, inst_copy);
                 }
+
+                if (gui_show_update_prompt_dialog(hwnd, ver_copy)) {
+                    char lerr[256] = {0};
+                    if (gui_updater_launch_installer(inst_copy, lerr, sizeof(lerr))) {
+                        st->done = true;
+                        if (st->owner) PostMessageW(st->owner, WM_CLOSE, 0, 0);
+                        return 0;
+                    } else {
+                        gui_a2w(lerr[0] ? lerr : "Failed to launch downloaded update installer.", st->status_msg, 320);
+                        st->status_kind = SET_STATUS_ERR;
+                    }
+                } else {
+                    swprintf(st->status_msg, 320,
+                             L"KRAM v%s is ready. Click 'Install Now' on the main screen whenever ready.",
+                             ver_copy[0] ? ver_copy : L"latest");
+                    st->status_kind = SET_STATUS_INFO;
+                }
+                settings_sync_shell_ui(hwnd, st);
+                return 0;
             }
             free(ev);
             settings_sync_shell_ui(hwnd, st);
@@ -1790,7 +1811,7 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 bool on = (id == ID_SET_UPD_ON);
                 gui_pref_save_auto_update(on);
                 wcscpy(st->status_msg, on
-                    ? L"Auto-update enabled: KRAM will detect & install new GitHub releases automatically."
+                    ? L"Auto-update enabled: KRAM will check for new GitHub releases and prompt before installing."
                     : L"Auto-update disabled: use 'Check for Updates' to check manually.");
                 st->status_kind = SET_STATUS_INFO;
                 settings_sync_shell_ui(hwnd, st);
@@ -1985,6 +2006,176 @@ void gui_show_about_dialog(HWND owner) {
                                 owner, NULL, g_hinst, &st);
     center_window(hwnd, owner);
     run_modal_loop(hwnd, owner, &st.done);
+}
+
+/* ============================================================================
+ * 8b. Update Available Confirmation Dialog ("Install Now?" / "Later")
+ * ============================================================================ */
+enum { ID_UPD_INSTALL = 1751, ID_UPD_LATER = 1752 };
+
+typedef struct {
+    wchar_t new_version[64];
+    bool    install_now;
+    bool    done;
+} upd_prompt_state_t;
+
+static LRESULT CALLBACK upd_prompt_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    upd_prompt_state_t *st = (upd_prompt_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            st = (upd_prompt_state_t *)((CREATESTRUCTW *)lp)->lpCreateParams;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+            gui_theme_apply_window(hwnd);
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_hicon_big);
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_hicon_small);
+
+            HWND h_later = make_btn(hwnd, ID_UPD_LATER, L"Later", 242, 146, 92, 34);
+            HWND h_inst  = make_btn(hwnd, ID_UPD_INSTALL, L"Install Now", 342, 146, 114, 34);
+            (void)h_later;
+            SetFocus(h_inst);
+            return 0;
+        }
+        case WM_ERASEBKGND: {
+            RECT rc; GetClientRect(hwnd, &rc);
+            FillRect((HDC)wp, &rc, g_theme.br_window);
+            return 1;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc; GetClientRect(hwnd, &rc);
+
+            int foot_y = gui_dpi(134);
+            RECT foot = { 0, foot_y, rc.right, rc.bottom };
+            FillRect(hdc, &foot, g_theme.br_surface);
+            HPEN pen = CreatePen(PS_SOLID, 1, g_theme.border);
+            HGDIOBJ op = SelectObject(hdc, pen);
+            MoveToEx(hdc, 0, foot_y, NULL);
+            LineTo(hdc, rc.right, foot_y);
+            SelectObject(hdc, op);
+            DeleteObject(pen);
+
+            SetBkMode(hdc, TRANSPARENT);
+            gui_draw_vector_icon(hdc, gui_dpi(34), gui_dpi(34), gui_dpi(28), VICON_KRAM_MARK, g_theme.accent);
+
+            HGDIOBJ of = SelectObject(hdc, g_theme.font_ui_title);
+            SetTextColor(hdc, g_theme.text_primary);
+            RECT hr = { gui_dpi(60), gui_dpi(18), gui_dpi(310), gui_dpi(46) };
+            DrawTextW(hdc, L"Update Available", -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            wchar_t wcur[32], pill_txt[80];
+            gui_a2w(KRAM_APP_VERSION, wcur, 32);
+            const wchar_t *nv = st->new_version[0] ? st->new_version : L"new";
+            swprintf(pill_txt, 80, L"v%s -> v%s", wcur, nv);
+            RECT pr = { gui_dpi(318), gui_dpi(21), rc.right - gui_dpi(20), gui_dpi(43) };
+            gui_draw_pill(hdc, &pr, pill_txt, g_theme.success, RGB(255, 255, 255));
+
+            SelectObject(hdc, g_theme.font_ui);
+            SetTextColor(hdc, g_theme.text_primary);
+            wchar_t body[384];
+            swprintf(body, 384,
+                     L"KRAM v%s has been downloaded and is ready to install.\n\n"
+                     L"Install now? KRAM will update automatically and restart.",
+                     nv);
+            RECT br = { gui_dpi(60), gui_dpi(56), rc.right - gui_dpi(22), foot_y - gui_dpi(10) };
+            DrawTextW(hdc, body, -1, &br, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+
+            SelectObject(hdc, of);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_DRAWITEM: {
+            const DRAWITEMSTRUCT *dis = (const DRAWITEMSTRUCT *)lp;
+            HDC hdc = dis->hDC;
+            RECT rc = dis->rcItem;
+            bool is_primary = (dis->CtlID == ID_UPD_INSTALL);
+            bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+            COLORREF bg = is_primary ? g_theme.accent : (pressed ? g_theme.bg_selected : g_theme.bg_elevated);
+            COLORREF fg = is_primary ? g_theme.accent_text : g_theme.text_primary;
+            COLORREF brd = is_primary ? bg : ((dis->itemState & ODS_FOCUS) ? g_theme.accent : g_theme.border_strong);
+            FillRect(hdc, &rc, g_theme.br_surface);
+            gui_fill_round_rect(hdc, &rc, gui_dpi(6), bg, brd);
+            wchar_t txt[64];
+            GetWindowTextW(dis->hwndItem, txt, 64);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, fg);
+            HGDIOBJ of = SelectObject(hdc, is_primary ? g_theme.font_ui_bold : g_theme.font_ui);
+            DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, of);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == ID_UPD_INSTALL || id == IDOK) {
+                st->install_now = true;
+                st->done = true;
+            } else if (id == ID_UPD_LATER || id == IDCANCEL) {
+                st->install_now = false;
+                st->done = true;
+            }
+            return 0;
+        }
+        case WM_CLOSE:
+            st->install_now = false;
+            st->done = true;
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+bool gui_show_update_prompt_dialog(HWND owner, const wchar_t *new_version) {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = upd_prompt_dlg_proc;
+        wc.hInstance = g_hinst;
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.lpszClassName = L"KramUpdatePromptDlg";
+        RegisterClassW(&wc);
+        reg = true;
+    }
+
+    upd_prompt_state_t st;
+    memset(&st, 0, sizeof(st));
+    if (new_version) wcsncpy(st.new_version, new_version, 63);
+
+    RECT wr = { 0, 0, gui_dpi(476), gui_dpi(194) };
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRectEx(&wr, style, FALSE, 0);
+    HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramUpdatePromptDlg", L"Update Available",
+                                style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                wr.right - wr.left, wr.bottom - wr.top,
+                                owner, NULL, g_hinst, &st);
+    center_window(hwnd, owner);
+    if (owner) EnableWindow(owner, FALSE);
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_ESCAPE) {
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                continue;
+            }
+            if (msg.wParam == VK_RETURN) {
+                HWND hf = GetFocus();
+                int cid = hf ? GetDlgCtrlID(hf) : ID_UPD_INSTALL;
+                if (cid != ID_UPD_INSTALL && cid != ID_UPD_LATER) cid = ID_UPD_INSTALL;
+                SendMessageW(hwnd, WM_COMMAND, (WPARAM)cid, 0);
+                continue;
+            }
+        }
+        if (!IsDialogMessageW(hwnd, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    if (owner) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
+    return st.install_now;
 }
 
 /* ============================================================================

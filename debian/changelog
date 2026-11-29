@@ -1,3 +1,9 @@
+kram-archiver (1.0.3-1) unstable; urgency=medium
+
+  * Release v1.0.3: Zero-UAC per-user updates, main screen "Update Available" notice banner, and "Install Now?" confirmation dialog.
+
+ -- KRAM Contributors <noreply@github.com>  Sun, 29 Nov 2026 18:05:00 -0500
+
 kram-archiver (1.0.2-1) unstable; urgency=medium
 
   * Release v1.0.2: Real-time progress bar with percentage complete and stage status during archive creation (GUI & CLI).

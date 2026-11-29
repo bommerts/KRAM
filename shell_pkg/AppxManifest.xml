@@ -9,7 +9,7 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   IgnorableNamespaces="uap rescap desktop4 desktop5 desktop6 uap10 com">
-  <Identity Name="KRAM.ShellExtension" Publisher="CN=KRAM" ProcessorArchitecture="x64" Version="1.0.2.0" />
+  <Identity Name="KRAM.ShellExtension" Publisher="CN=KRAM" ProcessorArchitecture="x64" Version="1.0.3.0" />
   <Properties>
     <DisplayName>KRAM</DisplayName>
     <PublisherDisplayName>KRAM</PublisherDisplayName>

@@ -282,12 +282,14 @@ void gui_show_preview_dialog(HWND owner, const char *title, const uint8_t *data,
 void gui_show_info_dialog(HWND owner, const char *archive_path, const kram_arc_listing_t *lst);
 void gui_show_settings_dialog(HWND owner, void (*on_theme_changed)(HWND main_hwnd));
 void gui_show_about_dialog(HWND owner);
+bool gui_show_update_prompt_dialog(HWND owner, const wchar_t *new_version);
 int  gui_msgbox(HWND owner, const wchar_t *text, const wchar_t *title, UINT flags);
 
 /* Folder picker helper */
 bool gui_browse_folder(HWND owner, const wchar_t *title, char *out_dir, size_t out_cap);
 
-/* Main window theme refresh hook */
+/* Main window hooks */
 void gui_main_refresh_theme(HWND hwnd);
+void gui_main_notify_update_ready(HWND main_hwnd, const wchar_t *version, const wchar_t *installer_path);
 
 #endif /* KRAM_GUI_INTERNAL_H */

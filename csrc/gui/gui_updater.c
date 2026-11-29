@@ -557,8 +557,8 @@ bool gui_updater_download(const gui_update_info_t *info, wchar_t *out_installer_
     if (wi == 0) wcscpy(wver, L"latest");
 
     wchar_t final_path[MAX_PATH * 2], part_path[MAX_PATH * 2];
-    swprintf(final_path, MAX_PATH * 2, L"%sKRAM-Update-%s.exe", tmp_dir, wver);
-    swprintf(part_path,  MAX_PATH * 2, L"%sKRAM-Update-%s.exe.part", tmp_dir, wver);
+    swprintf(final_path, MAX_PATH * 2, L"%sKRAM-%s.exe", tmp_dir, wver);
+    swprintf(part_path,  MAX_PATH * 2, L"%sKRAM-%s.exe.part", tmp_dir, wver);
 
     wchar_t tok[256] = {0};
     bool has_tok = get_optional_github_token(tok, 256);
@@ -629,9 +629,11 @@ bool gui_updater_launch_installer(const wchar_t *installer_path, char *err_buf, 
         return false;
     }
 
+    /* Pure per-user silent update (asInvoker, zero UAC prompt).
+     * Inno Setup handles closing kramgui.exe and relaunching it via /KRAMUPDATE=1. */
     const wchar_t *args =
         L"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "
-        L"/CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /KRAMUPDATE=1";
+        L"/CLOSEAPPLICATIONS /KRAMUPDATE=1";
 
     wchar_t cmdline[MAX_PATH * 3];
     swprintf(cmdline, MAX_PATH * 3, L"\"%s\" %s", installer_path, args);
@@ -649,11 +651,6 @@ bool gui_updater_launch_installer(const wchar_t *installer_path, char *err_buf, 
     }
 
     DWORD err = GetLastError();
-    if (err == ERROR_ELEVATION_REQUIRED) {
-        HINSTANCE hi = ShellExecuteW(NULL, L"runas", installer_path, args, NULL, SW_SHOWNORMAL);
-        if ((INT_PTR)hi > 32) return true;
-    }
-
     if (err_buf) snprintf(err_buf, err_cap, "Failed to launch update installer (error %lu).", (unsigned long)err);
     return false;
 }
