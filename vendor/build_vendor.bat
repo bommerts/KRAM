@@ -17,6 +17,8 @@ if not defined VSCMD_VER (
     if errorlevel 1 exit /b 1
 )
 
+mkdir vendor\lib 2>nul
+
 echo [1/4] Building vendor/lib/blake3.lib ...
 mkdir vendor\obj\blake3 2>nul
 cl /nologo /c /O2 /MT /MP /DBLAKE3_NO_AVX512 /DBLAKE3_NO_AVX2 /DBLAKE3_NO_SSE41 /DBLAKE3_NO_SSE2 /Fovendor\obj\blake3\ vendor\blake3\blake3.c vendor\blake3\blake3_dispatch.c vendor\blake3\blake3_portable.c
