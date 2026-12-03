@@ -1,5 +1,7 @@
 # KRAM v1.0.3 (`.kram` / `.krm`) - Semantic Multi-Format Archiver + CUDA Neural Engine
 
+![KRAM Archiver GUI showing compressed files with ratio bars, Archive Inspector, and live file preview](docs/screenshot.png)
+
 ## In Plain English: Why KRAM Is Better Than Other Archivers
 
 If you have ever zipped up a folder of Word documents, PDFs, photos, or project backups using Windows ZIP, 7-Zip, or WinRAR, you have probably noticed that the archive barely gets smaller. That happens because traditional archivers pack files **blindly**: they only look at raw data without knowing whether a file is a photo, a spreadsheet, a Word document, or an older copy of another file.
