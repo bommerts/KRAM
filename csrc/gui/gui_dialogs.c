@@ -1430,7 +1430,8 @@ void gui_show_info_dialog(HWND owner, const char *archive_path, const kram_arc_l
 /* ============================================================================
  * 7. Settings: Theme, Default Extension (.kram/.krm), Auto-Update & Shell Menus
  * ============================================================================ */
-#define WM_KRAM_SET_UPD_MSG (WM_APP + 21)
+#define WM_KRAM_SET_UPD_MSG   (WM_APP + 21)
+#define WM_KRAM_SET_SHELL_MSG (WM_APP + 22)
 
 enum {
     ID_SET_TH_SYS = 1601, ID_SET_TH_LIGHT, ID_SET_TH_DARK,
@@ -1460,12 +1461,26 @@ typedef struct {
 } settings_upd_job_t;
 
 typedef struct {
+    int     status_kind;
+    wchar_t msg[320];
+} settings_shell_ev_t;
+
+typedef struct {
+    HWND dlg;
+    bool is_register;
+    bool remove_assoc;
+    bool had_menus;
+} settings_shell_job_t;
+
+typedef struct {
     HWND owner;
     void (*on_theme_changed)(HWND main_hwnd);
     HWND h_reg, h_unreg, h_keep_assoc, h_upd_check;
     gui_shell_status_t shell_status;
     bool keep_krm_assoc;
     bool upd_busy;
+    bool shell_busy;
+    bool shell_busy_is_reg;
     wchar_t status_msg[320];
     int status_kind;
     bool done;
@@ -1537,6 +1552,55 @@ static DWORD WINAPI settings_upd_worker(LPVOID arg) {
     return 0;
 }
 
+static DWORD WINAPI settings_shell_worker(LPVOID arg) {
+    settings_shell_job_t *job = (settings_shell_job_t *)arg;
+    HWND dlg = job->dlg;
+    bool is_reg = job->is_register;
+    bool remove_assoc = job->remove_assoc;
+    bool had_menus = job->had_menus;
+    free(job);
+
+    settings_shell_ev_t *ev = (settings_shell_ev_t *)calloc(1, sizeof(settings_shell_ev_t));
+    if (!ev) return 0;
+
+    char err[256] = {0};
+    if (is_reg) {
+        bool ok = gui_shell_register(err, sizeof(err));
+        if (ok) {
+            if (err[0]) {
+                gui_a2w(err, ev->msg, 320);
+                ev->status_kind = SET_STATUS_WARN;
+            } else {
+                wcscpy(ev->msg, L"Windows Explorer context menus & .kram/.krm associations installed.");
+                ev->status_kind = SET_STATUS_OK;
+            }
+        } else {
+            gui_a2w(err[0] ? err : "Failed to install Windows Explorer context menus.", ev->msg, 320);
+            ev->status_kind = SET_STATUS_ERR;
+        }
+    } else {
+        bool ok = gui_shell_unregister_ex(remove_assoc, err, sizeof(err));
+        if (ok) {
+            if (!had_menus && remove_assoc) {
+                wcscpy(ev->msg, L".kram / .krm file associations removed.");
+            } else if (remove_assoc) {
+                wcscpy(ev->msg, L"Windows Explorer context menus & .kram/.krm file associations removed.");
+            } else {
+                wcscpy(ev->msg, L"Windows Explorer context menus removed (.kram/.krm associations kept).");
+            }
+            ev->status_kind = SET_STATUS_OK;
+        } else {
+            gui_a2w(err[0] ? err : "Failed to remove Windows Explorer context menus.", ev->msg, 320);
+            ev->status_kind = SET_STATUS_ERR;
+        }
+    }
+
+    if (!IsWindow(dlg) || !PostMessageW(dlg, WM_KRAM_SET_SHELL_MSG, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+    return 0;
+}
+
 static void settings_sync_shell_ui(HWND hwnd, settings_dlg_state_t *st) {
     gui_shell_get_status(&st->shell_status);
     bool has_menus = st->shell_status.modern_menu || st->shell_status.classic_menu;
@@ -1544,14 +1608,18 @@ static void settings_sync_shell_ui(HWND hwnd, settings_dlg_state_t *st) {
     bool can_remove = has_menus || (!st->keep_krm_assoc && st->shell_status.krm_assoc);
 
     if (st->h_reg) {
-        SetWindowTextW(st->h_reg, fully_installed ? L"Reinstall Context Menus" : L"Install Context Menus");
+        SetWindowTextW(st->h_reg,
+                       (st->shell_busy && st->shell_busy_is_reg) ? L"Installing..." :
+                       fully_installed ? L"Reinstall Context Menus" : L"Install Context Menus");
+        EnableWindow(st->h_reg, st->shell_busy ? FALSE : TRUE);
     }
     if (st->h_unreg) {
         SetWindowTextW(st->h_unreg,
+                       (st->shell_busy && !st->shell_busy_is_reg) ? L"Removing..." :
                        (!has_menus && !st->keep_krm_assoc && st->shell_status.krm_assoc)
                            ? L"Remove File Assoc"
                            : L"Remove Context Menus");
-        EnableWindow(st->h_unreg, can_remove ? TRUE : FALSE);
+        EnableWindow(st->h_unreg, (!st->shell_busy && can_remove) ? TRUE : FALSE);
     }
     if (st->h_upd_check) {
         SetWindowTextW(st->h_upd_check, st->upd_busy ? L"Checking..." : L"Check for Updates");
@@ -1787,6 +1855,18 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             settings_sync_shell_ui(hwnd, st);
             return 0;
         }
+        case WM_KRAM_SET_SHELL_MSG: {
+            settings_shell_ev_t *ev = (settings_shell_ev_t *)lp;
+            if (!ev) return 0;
+            if (!st || st->done) { free(ev); return 0; }
+            st->shell_busy = false;
+            wcsncpy(st->status_msg, ev->msg, 319);
+            st->status_msg[319] = 0;
+            st->status_kind = ev->status_kind;
+            free(ev);
+            settings_sync_shell_ui(hwnd, st);
+            return 0;
+        }
         case WM_COMMAND: {
             int id = LOWORD(wp);
             if (id == ID_SET_TH_SYS || id == ID_SET_TH_LIGHT || id == ID_SET_TH_DARK) {
@@ -1833,44 +1913,39 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 st->keep_krm_assoc = !st->keep_krm_assoc;
                 settings_sync_shell_ui(hwnd, st);
             } else if (id == ID_SET_REG) {
-                HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-                char err[256] = {0};
-                bool ok = gui_shell_register(err, sizeof(err));
-                SetCursor(prev_cur);
-                if (ok) {
-                    if (err[0]) {
-                        gui_a2w(err, st->status_msg, 320);
-                        st->status_kind = SET_STATUS_WARN;
-                    } else {
-                        wcscpy(st->status_msg, L"Windows Explorer context menus & .kram/.krm associations installed.");
-                        st->status_kind = SET_STATUS_OK;
+                if (!st->shell_busy) {
+                    settings_shell_job_t *job = (settings_shell_job_t *)calloc(1, sizeof(settings_shell_job_t));
+                    if (job) {
+                        job->dlg = hwnd;
+                        job->is_register = true;
+                        st->shell_busy = true;
+                        st->shell_busy_is_reg = true;
+                        wcscpy(st->status_msg, L"Installing Windows Explorer context menus...");
+                        st->status_kind = SET_STATUS_INFO;
+                        settings_sync_shell_ui(hwnd, st);
+                        HANDLE ht = CreateThread(NULL, 0, settings_shell_worker, job, 0, NULL);
+                        if (ht) CloseHandle(ht);
+                        else { free(job); st->shell_busy = false; settings_sync_shell_ui(hwnd, st); }
                     }
-                } else {
-                    gui_a2w(err[0] ? err : "Failed to install Windows Explorer context menus.", st->status_msg, 320);
-                    st->status_kind = SET_STATUS_ERR;
                 }
-                settings_sync_shell_ui(hwnd, st);
             } else if (id == ID_SET_UNREG) {
-                bool had_menus = st->shell_status.modern_menu || st->shell_status.classic_menu;
-                bool remove_assoc = !st->keep_krm_assoc;
-                HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-                char err[256] = {0};
-                bool ok = gui_shell_unregister_ex(remove_assoc, err, sizeof(err));
-                SetCursor(prev_cur);
-                if (ok) {
-                    if (!had_menus && remove_assoc) {
-                        wcscpy(st->status_msg, L".kram / .krm file associations removed.");
-                    } else if (remove_assoc) {
-                        wcscpy(st->status_msg, L"Windows Explorer context menus & .kram/.krm file associations removed.");
-                    } else {
-                        wcscpy(st->status_msg, L"Windows Explorer context menus removed (.kram/.krm associations kept).");
+                if (!st->shell_busy) {
+                    settings_shell_job_t *job = (settings_shell_job_t *)calloc(1, sizeof(settings_shell_job_t));
+                    if (job) {
+                        job->dlg = hwnd;
+                        job->is_register = false;
+                        job->remove_assoc = !st->keep_krm_assoc;
+                        job->had_menus = st->shell_status.modern_menu || st->shell_status.classic_menu;
+                        st->shell_busy = true;
+                        st->shell_busy_is_reg = false;
+                        wcscpy(st->status_msg, L"Removing Windows Explorer context menus...");
+                        st->status_kind = SET_STATUS_INFO;
+                        settings_sync_shell_ui(hwnd, st);
+                        HANDLE ht = CreateThread(NULL, 0, settings_shell_worker, job, 0, NULL);
+                        if (ht) CloseHandle(ht);
+                        else { free(job); st->shell_busy = false; settings_sync_shell_ui(hwnd, st); }
                     }
-                    st->status_kind = SET_STATUS_OK;
-                } else {
-                    gui_a2w(err[0] ? err : "Failed to remove Windows Explorer context menus.", st->status_msg, 320);
-                    st->status_kind = SET_STATUS_ERR;
                 }
-                settings_sync_shell_ui(hwnd, st);
             } else if (id == ID_SET_CLOSE) {
                 st->done = true;
             }

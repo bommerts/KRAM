@@ -32,8 +32,8 @@ extern "C" {
 
 #define KRAM_APP_VERSION_MAJOR 1
 #define KRAM_APP_VERSION_MINOR 0
-#define KRAM_APP_VERSION_PATCH 3
-#define KRAM_APP_VERSION       "1.0.3"
+#define KRAM_APP_VERSION_PATCH 4
+#define KRAM_APP_VERSION       "1.0.4"
 #define KRAM_GITHUB_REPO       "bommerts/KRAM"
 
 #define KRAM_MAGIC "KRAM\x02\x00"

@@ -1,3 +1,9 @@
+kram-archiver (1.0.4-1) unstable; urgency=medium
+
+  * Release v1.0.4: Instant Windows Explorer context menu registration via native WinRT PackageManager, eliminating the 30-second dllhost.exe quiesce timeout and PowerShell overhead, plus non-blocking GUI actions.
+
+ -- KRAM Contributors <noreply@github.com>  Thu, 03 Dec 2026 18:15:00 -0500
+
 kram-archiver (1.0.3-1) unstable; urgency=medium
 
   * Release v1.0.3: Zero-UAC per-user updates, main screen "Update Available" notice banner, and "Install Now?" confirmation dialog.

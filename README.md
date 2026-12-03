@@ -1,4 +1,4 @@
-# KRAM v1.0.3 (`.kram` / `.krm`) - Semantic Multi-Format Archiver + CUDA Neural Engine
+# KRAM v1.0.4 (`.kram` / `.krm`) - Semantic Multi-Format Archiver + CUDA Neural Engine
 
 ![KRAM Archiver GUI showing compressed files with ratio bars, Archive Inspector, and live file preview](docs/screenshot.png)
 
@@ -52,7 +52,7 @@ Native read, write, verify, inspect, and cross-format conversion across **KRAM (
 
 ## Comparison vs. Existing Archivers
 
-| Capability | **KRAM v1.0.3** | **7-Zip (`.7z`)** | **WinRAR (`.rar`)** | **Windows / OS `.zip`** |
+| Capability | **KRAM v1.0.4** | **7-Zip (`.7z`)** | **WinRAR (`.rar`)** | **Windows / OS `.zip`** |
 |---|---|---|---|---|
 | **Bit-Exact Lossless Compression** | Yes (100% BLAKE3 verified) | Yes (CRC32) | Yes (BLAKE2sp / CRC32) | Yes (CRC32) |
 | **Office / PDF / GZ Unwrapping** | **Yes (-60.5% vs LZMA2-9)** | No | No | No |
@@ -89,15 +89,15 @@ Native read, write, verify, inspect, and cross-format conversion across **KRAM (
 ## Installation
 
 ### Windows (x64 Installer)
-Download and run **`dist/KRAM-Setup-1.0.3-x64.exe`** (or from [GitHub Releases](https://github.com/bommerts/KRAM/releases)):
+Download and run **`dist/KRAM-Setup-1.0.4-x64.exe`** (or from [GitHub Releases](https://github.com/bommerts/KRAM/releases)):
 - Installs `kramgui.exe`, `kram.exe`, and `KramShellExt.dll` (Windows 11 top-level shell extension) per-user with **no Admin/UAC prompt required**.
 - Optionally registers Windows Explorer right-click menus, `.kram`/`.krm` file associations, and adds `kram.exe` to `PATH`.
 - Cleanly unregisters all Explorer menus and PATH entries on uninstall.
 
 ### Debian / Ubuntu Linux (`.deb` Package)
-Download and install **`dist/kram_1.0.3_amd64.deb`** (or from [GitHub Releases](https://github.com/bommerts/KRAM/releases)):
+Download and install **`dist/kram_1.0.4_amd64.deb`** (or from [GitHub Releases](https://github.com/bommerts/KRAM/releases)):
 ```bash
-sudo apt install ./kram_1.0.3_amd64.deb
+sudo apt install ./kram_1.0.4_amd64.deb
 kram --version
 ```
 
@@ -152,7 +152,7 @@ vendor\build_vendor.bat
 build.bat
 packaging\windows\build_installer.bat
 ```
-Produces `kram.exe`, `kramgui.exe`, `KramShellExt.dll`, and **`dist\KRAM-Setup-1.0.3-x64.exe`**. *(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
+Produces `kram.exe`, `kramgui.exe`, `KramShellExt.dll`, and **`dist\KRAM-Setup-1.0.4-x64.exe`**. *(For optional GPU `--mode neural`, place CUDA 12 runtime DLLs in `cuda_rt/` locally.)*
 
 ### Debian / Ubuntu Linux (`.deb`)
 ```bash
@@ -161,7 +161,7 @@ make
 make test
 bash packaging/deb/build_deb.sh
 ```
-Produces `kram` and **`dist/kram_1.0.3_amd64.deb`**.
+Produces `kram` and **`dist/kram_1.0.4_amd64.deb`**.
 
 ---
 

@@ -276,22 +276,26 @@ static HRESULT STDMETHODCALLTYPE Cmd_GetTitle(IExplorerCommand *This, IShellItem
     *ppszName = NULL;
     if (self->cmd_id == CMD_SEP) return S_FALSE;
 
+    /* Return static labels without touching the filesystem or registry */
+    switch (self->cmd_id) {
+        case CMD_ROOT:           return SHStrDupW(L"KRAM", ppszName);
+        case CMD_OPEN:           return SHStrDupW(L"Open with KRAM", ppszName);
+        case CMD_EXTRACT_DIALOG: return SHStrDupW(L"Extract files...", ppszName);
+        case CMD_EXTRACT_HERE:   return SHStrDupW(L"Extract Here", ppszName);
+        case CMD_TEST:           return SHStrDupW(L"Test archive", ppszName);
+        case CMD_ADD_DIALOG:     return SHStrDupW(L"Add to archive...", ppszName);
+        default: break;
+    }
+
     wchar_t stem[260];
     bool is_arc = false, is_krm = false;
     extract_stem_for_selection(psiItemArray, stem, 260, &is_arc, &is_krm);
 
-    const wchar_t *kext = get_preferred_kram_ext();
     wchar_t buf[384];
     switch (self->cmd_id) {
-        case CMD_ROOT:           wcscpy(buf, L"KRAM"); break;
-        case CMD_OPEN:           wcscpy(buf, L"Open with KRAM"); break;
-        case CMD_EXTRACT_DIALOG: wcscpy(buf, L"Extract files..."); break;
-        case CMD_EXTRACT_HERE:   wcscpy(buf, L"Extract Here"); break;
         case CMD_EXTRACT_FOLDER: swprintf(buf, 384, L"Extract to \"%s\\\"", stem); break;
-        case CMD_TEST:           wcscpy(buf, L"Test archive"); break;
-        case CMD_CONVERT_KRM:    swprintf(buf, 384, L"Shrink to \"%s%s\"", stem, kext); break;
-        case CMD_ADD_DIALOG:     wcscpy(buf, L"Add to archive..."); break;
-        case CMD_ADD_KRM:        swprintf(buf, 384, L"Add to \"%s%s\"", stem, kext); break;
+        case CMD_CONVERT_KRM:    swprintf(buf, 384, L"Shrink to \"%s%s\"", stem, get_preferred_kram_ext()); break;
+        case CMD_ADD_KRM:        swprintf(buf, 384, L"Add to \"%s%s\"", stem, get_preferred_kram_ext()); break;
         case CMD_ADD_ZIP:        swprintf(buf, 384, L"Add to \"%s.zip\"", stem); break;
         case CMD_ADD_RAR:        swprintf(buf, 384, L"Add to \"%s.rar\"", stem); break;
         case CMD_ADD_ARJ:        swprintf(buf, 384, L"Add to \"%s.arj\"", stem); break;

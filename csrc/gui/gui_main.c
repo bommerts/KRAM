@@ -164,11 +164,41 @@ typedef struct {
     RECT    rc_upd_btn_install;
     RECT    rc_upd_btn_dismiss;
     int     upd_hover; /* -1 = none, 0 = install, 1 = dismiss */
+    bool    shell_busy;
 } main_state_t;
 
 #define WM_KRAM_AUTO_UPDATE_READY  (WM_APP + 30)
 #define WM_KRAM_UPDATE_FOUND       (WM_APP + 31)
 #define WM_KRAM_SHOW_UPDATE_PROMPT (WM_APP + 32)
+#define WM_KRAM_SHELL_DONE         (WM_APP + 33)
+
+typedef struct {
+    HWND main_hwnd;
+    bool is_register;
+} main_shell_job_t;
+
+typedef struct {
+    bool is_register;
+    bool ok;
+    char err[256];
+} main_shell_ev_t;
+
+static DWORD WINAPI main_shell_worker(LPVOID arg) {
+    main_shell_job_t *job = (main_shell_job_t *)arg;
+    HWND main_hwnd = job->main_hwnd;
+    bool is_reg = job->is_register;
+    free(job);
+
+    main_shell_ev_t *ev = (main_shell_ev_t *)calloc(1, sizeof(main_shell_ev_t));
+    if (!ev) return 0;
+    ev->is_register = is_reg;
+    ev->ok = is_reg ? gui_shell_register(ev->err, sizeof(ev->err))
+                    : gui_shell_unregister_ex(false, ev->err, sizeof(ev->err));
+    if (!IsWindow(main_hwnd) || !PostMessageW(main_hwnd, WM_KRAM_SHELL_DONE, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+    return 0;
+}
 
 typedef struct {
     wchar_t version[64];
@@ -1511,7 +1541,8 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
     }
     gui_shell_status_t sh;
     gui_shell_get_status(&sh);
-    const wchar_t *menu_st = (sh.modern_menu && sh.classic_menu) ? L"Active" :
+    const wchar_t *menu_st = st->shell_busy ? L"Updating..." :
+                             (sh.modern_menu && sh.classic_menu) ? L"Active" :
                              sh.modern_menu ? L"Win11 Only" :
                              sh.classic_menu ? L"Classic Only" : L"Not Installed";
     swprintf(sright, 160, L"Explorer Menu: %s   |   Theme: %s (%s)  ",
@@ -1919,44 +1950,20 @@ static void handle_command(main_state_t *st, int id) {
             gui_show_settings_dialog(st->hwnd, gui_main_refresh_theme);
             InvalidateRect(st->hwnd, NULL, TRUE);
             break;
-        case IDM_SHELL_REGISTER: {
-            HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-            char err[256] = {0};
-            bool ok = gui_shell_register(err, sizeof(err));
-            SetCursor(prev_cur);
-            if (ok) {
-                if (err[0]) {
-                    wchar_t we[256]; gui_a2w(err, we, 256);
-                    gui_msgbox(st->hwnd, we, L"KRAM Settings", MB_ICONWARNING);
-                } else {
-                    gui_msgbox(st->hwnd,
-                                L"KRAM Windows Explorer context menus & .kram/.krm file associations installed!\n\n"
-                                L"Right-click any file, folder, or archive (.kram/.krm/.zip/.rar/.arj) in Explorer.\n"
-                                L"(Installed for both the Windows 11 top-level menu and classic 'Show more options'.)",
-                                L"KRAM Settings", MB_ICONINFORMATION);
-                }
-            } else {
-                wchar_t we[256]; gui_a2w(err[0] ? err : "Failed to install Explorer context menus.", we, 256);
-                gui_msgbox(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
-            }
-            InvalidateRect(st->hwnd, NULL, TRUE);
-            break;
-        }
+        case IDM_SHELL_REGISTER:
         case IDM_SHELL_UNREGISTER: {
-            HCURSOR prev_cur = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-            char err[256] = {0};
-            bool ok = gui_shell_unregister_ex(false, err, sizeof(err));
-            SetCursor(prev_cur);
-            if (ok) {
-                gui_msgbox(st->hwnd,
-                            L"KRAM Windows Explorer context menus have been removed.\n\n"
-                            L"(.kram / .krm file associations were kept; open Settings if you also want to remove them.)",
-                            L"KRAM Settings", MB_ICONINFORMATION);
-            } else {
-                wchar_t we[256]; gui_a2w(err[0] ? err : "Failed to remove Explorer context menus.", we, 256);
-                gui_msgbox(st->hwnd, we, L"KRAM Error", MB_ICONERROR);
+            if (!st->shell_busy) {
+                main_shell_job_t *job = (main_shell_job_t *)calloc(1, sizeof(main_shell_job_t));
+                if (job) {
+                    job->main_hwnd = st->hwnd;
+                    job->is_register = (id == IDM_SHELL_REGISTER);
+                    st->shell_busy = true;
+                    InvalidateRect(st->hwnd, &st->rc_status, FALSE);
+                    HANDLE ht = CreateThread(NULL, 0, main_shell_worker, job, 0, NULL);
+                    if (ht) CloseHandle(ht);
+                    else { free(job); st->shell_busy = false; InvalidateRect(st->hwnd, &st->rc_status, FALSE); }
+                }
             }
-            InvalidateRect(st->hwnd, NULL, TRUE);
             break;
         }
         case IDM_ABOUT:
@@ -2164,6 +2171,41 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     main_launch_pending_update(st);
                 }
             }
+            return 0;
+        }
+        case WM_KRAM_SHELL_DONE: {
+            main_shell_ev_t *ev = (main_shell_ev_t *)lp;
+            if (!ev) return 0;
+            st->shell_busy = false;
+            InvalidateRect(hwnd, NULL, TRUE);
+            if (ev->is_register) {
+                if (ev->ok) {
+                    if (ev->err[0]) {
+                        wchar_t we[256]; gui_a2w(ev->err, we, 256);
+                        gui_msgbox(hwnd, we, L"KRAM Settings", MB_ICONWARNING);
+                    } else {
+                        gui_msgbox(hwnd,
+                                   L"KRAM Windows Explorer context menus & .kram/.krm file associations installed!\n\n"
+                                   L"Right-click any file, folder, or archive (.kram/.krm/.zip/.rar/.arj) in Explorer.\n"
+                                   L"(Installed for both the Windows 11 top-level menu and classic 'Show more options'.)",
+                                   L"KRAM Settings", MB_ICONINFORMATION);
+                    }
+                } else {
+                    wchar_t we[256]; gui_a2w(ev->err[0] ? ev->err : "Failed to install Explorer context menus.", we, 256);
+                    gui_msgbox(hwnd, we, L"KRAM Error", MB_ICONERROR);
+                }
+            } else {
+                if (ev->ok) {
+                    gui_msgbox(hwnd,
+                               L"KRAM Windows Explorer context menus have been removed.\n\n"
+                               L"(.kram / .krm file associations were kept; open Settings if you also want to remove them.)",
+                               L"KRAM Settings", MB_ICONINFORMATION);
+                } else {
+                    wchar_t we[256]; gui_a2w(ev->err[0] ? ev->err : "Failed to remove Explorer context menus.", we, 256);
+                    gui_msgbox(hwnd, we, L"KRAM Error", MB_ICONERROR);
+                }
+            }
+            free(ev);
             return 0;
         }
         case WM_ENABLE:
