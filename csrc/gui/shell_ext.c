@@ -35,14 +35,23 @@
 
 #include <windows.h>
 #include <shobjidl.h>
+#include <shlobj.h>
+#include <shellapi.h>
 #include <shlwapi.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <wchar.h>
 #include <stdlib.h>
 #include <stdbool.h>
 
-/* {7E4A91B2-5C3D-4F8E-9A12-3B6D8E0F4C11} */
+/* {7E4A91B2-5C3D-4F8E-9A12-3B6D8E0F4C11} - Win11 top-level IExplorerCommand */
 static const GUID CLSID_KramExplorerCommand =
     { 0x7e4a91b2, 0x5c3d, 0x4f8e, { 0x9a, 0x12, 0x3b, 0x6d, 0x8e, 0x0f, 0x4c, 0x11 } };
+
+/* {7E4A91B2-5C3D-4F8E-9A12-3B6D8E0F4C22} - Explorer right-drag IShellExtInit + IContextMenu */
+static const GUID CLSID_KramDragDropHandler =
+    { 0x7e4a91b2, 0x5c3d, 0x4f8e, { 0x9a, 0x12, 0x3b, 0x6d, 0x8e, 0x0f, 0x4c, 0x22 } };
 
 /* Command IDs */
 enum {
@@ -554,11 +563,534 @@ static HRESULT create_enum(IEnumExplorerCommand **ppEnum) {
 }
 
 /* ============================================================================
+ * Pure C COM Implementation: Explorer Right-Drag Handler
+ * (IShellExtInit + IContextMenu registered under HKCU Folder DragDropHandlers)
+ * ============================================================================ */
+enum {
+    DD_EXTRACT_HERE = 0,
+    DD_EXTRACT_SUB,
+    DD_EXTRACT_DIALOG,
+    DD_CMD_COUNT
+};
+
+static const char * const k_dd_verbs_a[DD_CMD_COUNT] = {
+    "kram_extract_here",
+    "kram_extract_sub",
+    "kram_extract_dlg"
+};
+
+static const wchar_t * const k_dd_verbs_w[DD_CMD_COUNT] = {
+    L"kram_extract_here",
+    L"kram_extract_sub",
+    L"kram_extract_dlg"
+};
+
+static const wchar_t * const k_dd_help_w[DD_CMD_COUNT] = {
+    L"Extract archive contents directly into this folder using KRAM",
+    L"Extract archive contents into a new subfolder here using KRAM",
+    L"Choose extraction options and extract using KRAM"
+};
+
+typedef struct KramDragDrop {
+    const IShellExtInitVtbl *lpInitVtbl;
+    const IContextMenuVtbl  *lpMenuVtbl;
+    volatile LONG ref;
+    wchar_t  dest_dir[MAX_PATH * 2];
+    wchar_t **archives;
+    DWORD    arc_count;
+    HBITMAP  hbmp_app;
+} KramDragDrop;
+
+static inline KramDragDrop *dd_from_init(IShellExtInit *p) {
+    return (KramDragDrop *)((char *)p - offsetof(KramDragDrop, lpInitVtbl));
+}
+
+static inline KramDragDrop *dd_from_menu(IContextMenu *p) {
+    return (KramDragDrop *)((char *)p - offsetof(KramDragDrop, lpMenuVtbl));
+}
+
+static void dd_clear_archives(KramDragDrop *self) {
+    if (self->archives) {
+        for (DWORD i = 0; i < self->arc_count; i++) free(self->archives[i]);
+        free(self->archives);
+        self->archives = NULL;
+    }
+    self->arc_count = 0;
+    self->dest_dir[0] = 0;
+}
+
+static void dd_escape_menu_text(const wchar_t *src, wchar_t *dst, size_t cap, size_t max_chars) {
+    if (!dst || cap == 0) return;
+    size_t o = 0, seen = 0;
+    size_t slen = wcslen(src);
+    bool trunc = (max_chars > 4 && slen > max_chars);
+    size_t limit = trunc ? (max_chars - 3) : slen;
+
+    for (size_t i = 0; i < limit && src[i] && o + 2 < cap; i++) {
+        if (src[i] == L'&') {
+            if (o + 3 >= cap) break;
+            dst[o++] = L'&';
+            dst[o++] = L'&';
+        } else {
+            dst[o++] = src[i];
+        }
+        seen++;
+    }
+    if (trunc && seen == limit && o + 4 <= cap) {
+        dst[o++] = L'.';
+        dst[o++] = L'.';
+        dst[o++] = L'.';
+    }
+    dst[o] = 0;
+}
+
+/* Append a Windows CommandLineToArgvW-safe quoted argument (handles drive roots like C:\) */
+static bool dd_append_quoted_arg(wchar_t *buf, size_t cap, size_t *pos, const wchar_t *arg) {
+    size_t p = *pos;
+    if (p + 4 >= cap) return false;
+    buf[p++] = L' ';
+    buf[p++] = L'"';
+    size_t bs = 0;
+    for (const wchar_t *s = arg; *s; s++) {
+        if (*s == L'\\') {
+            bs++;
+        } else if (*s == L'"') {
+            if (p + bs * 2 + 2 >= cap) return false;
+            for (size_t k = 0; k < bs * 2 + 1; k++) buf[p++] = L'\\';
+            buf[p++] = L'"';
+            bs = 0;
+        } else {
+            if (p + bs + 1 >= cap) return false;
+            for (size_t k = 0; k < bs; k++) buf[p++] = L'\\';
+            buf[p++] = *s;
+            bs = 0;
+        }
+    }
+    if (p + bs * 2 + 2 >= cap) return false;
+    for (size_t k = 0; k < bs * 2; k++) buf[p++] = L'\\';
+    buf[p++] = L'"';
+    buf[p] = 0;
+    *pos = p;
+    return true;
+}
+
+/* Convert an embedded icon resource from kramgui.exe into a 32-bit PARGB menu bitmap */
+static HBITMAP dd_load_icon_pargb(const wchar_t *exe_path, WORD res_id, int sz) {
+    if (sz < 12) sz = 16;
+    HMODULE hm = LoadLibraryExW(exe_path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!hm) return NULL;
+
+    HICON hi = (HICON)LoadImageW(hm, MAKEINTRESOURCEW(res_id), IMAGE_ICON, sz, sz, LR_DEFAULTCOLOR);
+    FreeLibrary(hm);
+    if (!hi) return NULL;
+
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sz;
+    bmi.bmiHeader.biHeight = -sz; /* top-down */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    uint32_t *bits = NULL;
+    HDC hscr = GetDC(NULL);
+    HBITMAP hbmp = CreateDIBSection(hscr, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (!hbmp || !bits) {
+        if (hscr) ReleaseDC(NULL, hscr);
+        if (hbmp) DeleteObject(hbmp);
+        DestroyIcon(hi);
+        return NULL;
+    }
+
+    size_t npix = (size_t)sz * (size_t)sz;
+    memset(bits, 0, npix * sizeof(uint32_t));
+
+    bool copied_argb = false;
+    ICONINFO ii;
+    memset(&ii, 0, sizeof(ii));
+    if (GetIconInfo(hi, &ii)) {
+        if (ii.hbmColor) {
+            BITMAP bm;
+            memset(&bm, 0, sizeof(bm));
+            if (GetObjectW(ii.hbmColor, sizeof(bm), &bm) == sizeof(bm) &&
+                bm.bmWidth == sz && bm.bmHeight == sz &&
+                GetDIBits(hscr, ii.hbmColor, 0, (UINT)sz, bits, &bmi, DIB_RGB_COLORS) == sz) {
+                bool has_alpha = false;
+                for (size_t i = 0; i < npix; i++) {
+                    if ((bits[i] >> 24) != 0) { has_alpha = true; break; }
+                }
+                if (has_alpha) {
+                    for (size_t i = 0; i < npix; i++) {
+                        uint32_t p = bits[i];
+                        uint32_t a = (p >> 24) & 0xFFu;
+                        uint32_t r = (((p >> 16) & 0xFFu) * a + 127u) / 255u;
+                        uint32_t g = (((p >>  8) & 0xFFu) * a + 127u) / 255u;
+                        uint32_t b = (( p        & 0xFFu) * a + 127u) / 255u;
+                        bits[i] = (a << 24) | (r << 16) | (g << 8) | b;
+                    }
+                    copied_argb = true;
+                }
+            }
+        }
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask)  DeleteObject(ii.hbmMask);
+    }
+
+    if (!copied_argb) {
+        HDC hmem = CreateCompatibleDC(hscr);
+        if (hmem) {
+            HGDIOBJ old = SelectObject(hmem, hbmp);
+            DrawIconEx(hmem, 0, 0, hi, sz, sz, 0, NULL, DI_NORMAL);
+            SelectObject(hmem, old);
+            DeleteDC(hmem);
+        }
+    }
+
+    if (hscr) ReleaseDC(NULL, hscr);
+    DestroyIcon(hi);
+    return hbmp;
+}
+
+static bool dd_menu_item_is_sep(HMENU hmenu, UINT pos) {
+    MENUITEMINFOW mii;
+    memset(&mii, 0, sizeof(mii));
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_FTYPE;
+    if (!GetMenuItemInfoW(hmenu, pos, TRUE, &mii)) return false;
+    return ((mii.fType & MFT_SEPARATOR) != 0);
+}
+
+static HRESULT dd_qi_common(KramDragDrop *self, REFIID riid, void **ppv) {
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IShellExtInit)) {
+        *ppv = &self->lpInitVtbl;
+        InterlockedIncrement(&self->ref);
+        return S_OK;
+    }
+    if (IsEqualIID(riid, &IID_IContextMenu)) {
+        *ppv = &self->lpMenuVtbl;
+        InterlockedIncrement(&self->ref);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG dd_addref_common(KramDragDrop *self) {
+    return (ULONG)InterlockedIncrement(&self->ref);
+}
+
+static ULONG dd_release_common(KramDragDrop *self) {
+    ULONG r = (ULONG)InterlockedDecrement(&self->ref);
+    if (r == 0) {
+        dd_clear_archives(self);
+        if (self->hbmp_app) DeleteObject(self->hbmp_app);
+        free(self);
+        InterlockedDecrement(&g_cDllRef);
+    }
+    return r;
+}
+
+/* --- IShellExtInit --- */
+static HRESULT STDMETHODCALLTYPE DDInit_QueryInterface(IShellExtInit *This, REFIID riid, void **ppv) {
+    return dd_qi_common(dd_from_init(This), riid, ppv);
+}
+
+static ULONG STDMETHODCALLTYPE DDInit_AddRef(IShellExtInit *This) {
+    return dd_addref_common(dd_from_init(This));
+}
+
+static ULONG STDMETHODCALLTYPE DDInit_Release(IShellExtInit *This) {
+    return dd_release_common(dd_from_init(This));
+}
+
+static HRESULT STDMETHODCALLTYPE DDInit_Initialize(IShellExtInit *This, PCIDLIST_ABSOLUTE pidlFolder,
+                                                   IDataObject *pdtobj, HKEY hkeyProgID) {
+    (void)hkeyProgID;
+    KramDragDrop *self = dd_from_init(This);
+    dd_clear_archives(self);
+
+    if (!pidlFolder || !pdtobj) return E_INVALIDARG;
+    if (!SHGetPathFromIDListW(pidlFolder, self->dest_dir) || !self->dest_dir[0]) {
+        self->dest_dir[0] = 0;
+        return E_FAIL;
+    }
+    size_t dl = wcslen(self->dest_dir);
+    while (dl > 3 && self->dest_dir[dl - 1] == L'\\') self->dest_dir[--dl] = 0;
+
+    DWORD dattr = GetFileAttributesW(self->dest_dir);
+    if (dattr == INVALID_FILE_ATTRIBUTES || (dattr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        self->dest_dir[0] = 0;
+        return E_FAIL;
+    }
+
+    FORMATETC fmt = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM stg;
+    memset(&stg, 0, sizeof(stg));
+    HRESULT hr = IDataObject_GetData(pdtobj, &fmt, &stg);
+    if (FAILED(hr)) return hr;
+
+    HDROP hdrop = (HDROP)stg.hGlobal;
+    UINT total = hdrop ? DragQueryFileW(hdrop, 0xFFFFFFFFu, NULL, 0) : 0;
+    const DWORD max_arcs = 256;
+    if (total > 0) {
+        DWORD cap = (total < max_arcs) ? (DWORD)total : max_arcs;
+        self->archives = (wchar_t **)calloc(cap, sizeof(wchar_t *));
+        if (self->archives) {
+            for (UINT i = 0; i < total && self->arc_count < cap; i++) {
+                UINT need = DragQueryFileW(hdrop, i, NULL, 0);
+                if (need == 0 || need > 4096) continue;
+                wchar_t *path = (wchar_t *)malloc((need + 1) * sizeof(wchar_t));
+                if (!path) break;
+                if (DragQueryFileW(hdrop, i, path, need + 1) == 0) {
+                    free(path);
+                    continue;
+                }
+                DWORD attr = GetFileAttributesW(path);
+                bool is_dir = (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
+                if (!is_dir && is_archive_path(path)) {
+                    self->archives[self->arc_count++] = path;
+                } else {
+                    free(path);
+                }
+            }
+        }
+    }
+    ReleaseStgMedium(&stg);
+
+    if (self->arc_count == 0) {
+        dd_clear_archives(self);
+        return S_FALSE;
+    }
+    return S_OK;
+}
+
+static const IShellExtInitVtbl g_DDInitVtbl = {
+    DDInit_QueryInterface,
+    DDInit_AddRef,
+    DDInit_Release,
+    DDInit_Initialize
+};
+
+/* --- IContextMenu --- */
+static HRESULT STDMETHODCALLTYPE DDMenu_QueryInterface(IContextMenu *This, REFIID riid, void **ppv) {
+    return dd_qi_common(dd_from_menu(This), riid, ppv);
+}
+
+static ULONG STDMETHODCALLTYPE DDMenu_AddRef(IContextMenu *This) {
+    return dd_addref_common(dd_from_menu(This));
+}
+
+static ULONG STDMETHODCALLTYPE DDMenu_Release(IContextMenu *This) {
+    return dd_release_common(dd_from_menu(This));
+}
+
+static HRESULT STDMETHODCALLTYPE DDMenu_QueryContextMenu(IContextMenu *This, HMENU hmenu, UINT indexMenu,
+                                                         UINT idCmdFirst, UINT idCmdLast, UINT uFlags) {
+    KramDragDrop *self = dd_from_menu(This);
+    if (!hmenu || (uFlags & CMF_DEFAULTONLY)) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+    if (self->arc_count == 0 || !self->dest_dir[0]) return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+    if (idCmdLast < idCmdFirst || (idCmdLast - idCmdFirst + 1u) < DD_CMD_COUNT) {
+        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+    }
+
+    if (!self->hbmp_app) {
+        wchar_t exe[MAX_PATH * 2];
+        get_kramgui_path(exe, MAX_PATH * 2);
+        int sz = GetSystemMetrics(SM_CXSMICON);
+        if (sz < 16) sz = 16;
+        /* Resource ID 1 = kram.ico in kram.rc */
+        self->hbmp_app = dd_load_icon_pargb(exe, 1, sz);
+    }
+
+    int cur_cnt = GetMenuItemCount(hmenu);
+    if (cur_cnt < 0) cur_cnt = 0;
+    if (indexMenu > (UINT)cur_cnt) indexMenu = (UINT)cur_cnt;
+
+    bool sep_before = (indexMenu > 0) && !dd_menu_item_is_sep(hmenu, indexMenu - 1);
+    bool sep_after  = (indexMenu < (UINT)cur_cnt) && !dd_menu_item_is_sep(hmenu, indexMenu);
+
+    UINT pos = indexMenu;
+    if (sep_before) {
+        MENUITEMINFOW sep;
+        memset(&sep, 0, sizeof(sep));
+        sep.cbSize = sizeof(sep);
+        sep.fMask = MIIM_FTYPE;
+        sep.fType = MFT_SEPARATOR;
+        InsertMenuItemW(hmenu, pos++, TRUE, &sep);
+    }
+
+    wchar_t sub_lbl[256];
+    if (self->arc_count == 1) {
+        const wchar_t *base = wcsrchr(self->archives[0], L'\\');
+        base = base ? (base + 1) : self->archives[0];
+        wchar_t stem[260];
+        wcsncpy(stem, base, 259);
+        stem[259] = 0;
+        wchar_t *dot = wcsrchr(stem, L'.');
+        if (dot && dot > stem) *dot = 0;
+        wchar_t esc[160];
+        dd_escape_menu_text(stem, esc, 160, 44);
+        swprintf(sub_lbl, 256, L"Extract to \"%s\\\" with KRAM", esc);
+    } else {
+        swprintf(sub_lbl, 256, L"Extract each to subfolder\\ with KRAM");
+    }
+
+    const wchar_t *labels[DD_CMD_COUNT] = {
+        L"Extract here with KRAM",
+        sub_lbl,
+        L"Extract files with KRAM..."
+    };
+
+    for (UINT i = 0; i < DD_CMD_COUNT; i++) {
+        MENUITEMINFOW mii;
+        memset(&mii, 0, sizeof(mii));
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID | MIIM_STRING | (self->hbmp_app ? MIIM_BITMAP : 0);
+        mii.wID = idCmdFirst + i;
+        mii.dwTypeData = (LPWSTR)labels[i];
+        mii.hbmpItem = self->hbmp_app;
+        InsertMenuItemW(hmenu, pos++, TRUE, &mii);
+    }
+
+    if (sep_after) {
+        MENUITEMINFOW sep;
+        memset(&sep, 0, sizeof(sep));
+        sep.cbSize = sizeof(sep);
+        sep.fMask = MIIM_FTYPE;
+        sep.fType = MFT_SEPARATOR;
+        InsertMenuItemW(hmenu, pos++, TRUE, &sep);
+    }
+
+    return MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_NULL, DD_CMD_COUNT);
+}
+
+static HRESULT STDMETHODCALLTYPE DDMenu_InvokeCommand(IContextMenu *This, CMINVOKECOMMANDINFO *pici) {
+    KramDragDrop *self = dd_from_menu(This);
+    if (!pici) return E_INVALIDARG;
+    if (self->arc_count == 0 || !self->dest_dir[0]) return E_FAIL;
+
+    int cmd = -1;
+    bool is_unicode = (pici->cbSize >= sizeof(CMINVOKECOMMANDINFOEX)) &&
+                      ((pici->fMask & CMIC_MASK_UNICODE) != 0);
+    if (is_unicode && !IS_INTRESOURCE(((const CMINVOKECOMMANDINFOEX *)pici)->lpVerbW)) {
+        LPCWSTR vw = ((const CMINVOKECOMMANDINFOEX *)pici)->lpVerbW;
+        for (int i = 0; i < DD_CMD_COUNT; i++) {
+            if (_wcsicmp(vw, k_dd_verbs_w[i]) == 0) { cmd = i; break; }
+        }
+    } else if (!IS_INTRESOURCE(pici->lpVerb)) {
+        for (int i = 0; i < DD_CMD_COUNT; i++) {
+            if (_stricmp(pici->lpVerb, k_dd_verbs_a[i]) == 0) { cmd = i; break; }
+        }
+    } else {
+        UINT id = LOWORD(pici->lpVerb);
+        if (id < DD_CMD_COUNT) cmd = (int)id;
+    }
+    if (cmd < 0) return E_INVALIDARG;
+
+    const wchar_t *flag =
+        (cmd == DD_EXTRACT_HERE)   ? L"--extract-here" :
+        (cmd == DD_EXTRACT_SUB)    ? L"--extract-folder" :
+                                     L"--extract-dialog";
+
+    wchar_t exe[MAX_PATH * 2];
+    get_kramgui_path(exe, MAX_PATH * 2);
+
+    const size_t cap = 32760;
+    wchar_t *cmdline = (wchar_t *)calloc(cap, sizeof(wchar_t));
+    if (!cmdline) return E_OUTOFMEMORY;
+
+    size_t pos = (size_t)swprintf(cmdline, cap, L"\"%s\" %s --dest", exe, flag);
+    if (!dd_append_quoted_arg(cmdline, cap, &pos, self->dest_dir)) {
+        free(cmdline);
+        return E_FAIL;
+    }
+
+    DWORD count = (cmd == DD_EXTRACT_DIALOG) ? 1u : self->arc_count;
+    DWORD added = 0;
+    for (DWORD i = 0; i < count; i++) {
+        if (!dd_append_quoted_arg(cmdline, cap, &pos, self->archives[i])) break;
+        added++;
+    }
+    if (added == 0) {
+        free(cmdline);
+        return E_FAIL;
+    }
+
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    BOOL ok = CreateProcessW(exe, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    free(cmdline);
+    if (!ok) return HRESULT_FROM_WIN32(GetLastError());
+
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE DDMenu_GetCommandString(IContextMenu *This, UINT_PTR idCmd, UINT uType,
+                                                       UINT *pReserved, CHAR *pszName, UINT cchMax) {
+    (void)This; (void)pReserved;
+    if (idCmd >= DD_CMD_COUNT) return E_INVALIDARG;
+    if (uType == GCS_VALIDATEA || uType == GCS_VALIDATEW) return S_OK;
+    if (!pszName || cchMax == 0) return E_INVALIDARG;
+
+    switch (uType) {
+        case GCS_VERBA:
+            snprintf(pszName, cchMax, "%s", k_dd_verbs_a[idCmd]);
+            return S_OK;
+        case GCS_VERBW:
+            wcsncpy((wchar_t *)pszName, k_dd_verbs_w[idCmd], cchMax - 1);
+            ((wchar_t *)pszName)[cchMax - 1] = 0;
+            return S_OK;
+        case GCS_HELPTEXTA:
+            WideCharToMultiByte(CP_ACP, 0, k_dd_help_w[idCmd], -1, pszName, (int)cchMax, NULL, NULL);
+            pszName[cchMax - 1] = '\0';
+            return S_OK;
+        case GCS_HELPTEXTW:
+            wcsncpy((wchar_t *)pszName, k_dd_help_w[idCmd], cchMax - 1);
+            ((wchar_t *)pszName)[cchMax - 1] = 0;
+            return S_OK;
+        default:
+            return E_NOTIMPL;
+    }
+}
+
+static const IContextMenuVtbl g_DDMenuVtbl = {
+    DDMenu_QueryInterface,
+    DDMenu_AddRef,
+    DDMenu_Release,
+    DDMenu_QueryContextMenu,
+    DDMenu_InvokeCommand,
+    DDMenu_GetCommandString
+};
+
+static KramDragDrop *create_drag_drop(void) {
+    KramDragDrop *d = (KramDragDrop *)calloc(1, sizeof(KramDragDrop));
+    if (!d) return NULL;
+    d->lpInitVtbl = &g_DDInitVtbl;
+    d->lpMenuVtbl = &g_DDMenuVtbl;
+    d->ref = 1;
+    InterlockedIncrement(&g_cDllRef);
+    return d;
+}
+
+/* ============================================================================
  * COM Class Factory & DLL Entry Points
  * ============================================================================ */
+enum {
+    FAC_KIND_EXPLORER_CMD = 0,
+    FAC_KIND_DRAG_DROP    = 1
+};
+
 typedef struct {
     const IClassFactoryVtbl *lpVtbl;
     volatile LONG ref;
+    int kind;
 } KramFactory;
 
 static HRESULT STDMETHODCALLTYPE Fac_QueryInterface(IClassFactory *This, REFIID riid, void **ppv) {
@@ -588,10 +1120,17 @@ static ULONG STDMETHODCALLTYPE Fac_Release(IClassFactory *This) {
 
 static HRESULT STDMETHODCALLTYPE Fac_CreateInstance(IClassFactory *This, IUnknown *pUnkOuter,
                                                     REFIID riid, void **ppv) {
-    (void)This;
+    KramFactory *f = (KramFactory *)This;
     if (!ppv) return E_POINTER;
     *ppv = NULL;
     if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+    if (f->kind == FAC_KIND_DRAG_DROP) {
+        KramDragDrop *dd = create_drag_drop();
+        if (!dd) return E_OUTOFMEMORY;
+        HRESULT hr = dd_qi_common(dd, riid, ppv);
+        dd_release_common(dd);
+        return hr;
+    }
     KramCmd *cmd = create_cmd(CMD_ROOT);
     if (!cmd) return E_OUTOFMEMORY;
     HRESULT hr = IExplorerCommand_QueryInterface((IExplorerCommand *)cmd, riid, ppv);
@@ -617,11 +1156,16 @@ static const IClassFactoryVtbl g_FacVtbl = {
 HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv) {
     if (!ppv) return E_POINTER;
     *ppv = NULL;
-    if (!IsEqualCLSID(rclsid, &CLSID_KramExplorerCommand)) return CLASS_E_CLASSNOTAVAILABLE;
+    int kind = -1;
+    if (IsEqualCLSID(rclsid, &CLSID_KramExplorerCommand)) kind = FAC_KIND_EXPLORER_CMD;
+    else if (IsEqualCLSID(rclsid, &CLSID_KramDragDropHandler)) kind = FAC_KIND_DRAG_DROP;
+    else return CLASS_E_CLASSNOTAVAILABLE;
+
     KramFactory *f = (KramFactory *)calloc(1, sizeof(KramFactory));
     if (!f) return E_OUTOFMEMORY;
     f->lpVtbl = &g_FacVtbl;
     f->ref = 1;
+    f->kind = kind;
     InterlockedIncrement(&g_cDllRef);
     HRESULT hr = IClassFactory_QueryInterface((IClassFactory *)f, riid, ppv);
     IClassFactory_Release((IClassFactory *)f);

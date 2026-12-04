@@ -52,7 +52,7 @@ echo [4/4] Compiling Windows 11 Explorer Shell Extension (KramShellExt.dll)...
 cl /nologo /O2 /MT /LD /std:c17 /utf-8 /W3 /D_CRT_SECURE_NO_WARNINGS ^
    /Foobj\gui\ /FeKramShellExt.dll ^
    csrc\gui\shell_ext.c ^
-   /link /DEF:csrc\gui\shell_ext.def /IMPLIB:obj\gui\KramShellExt.lib ole32.lib shell32.lib shlwapi.lib uuid.lib advapi32.lib
+   /link /DEF:csrc\gui\shell_ext.def /IMPLIB:obj\gui\KramShellExt.lib ole32.lib shell32.lib shlwapi.lib uuid.lib advapi32.lib user32.lib gdi32.lib
 if errorlevel 1 exit /b 1
 
 echo BUILT kram.exe + kramgui.exe + KramShellExt.dll OK!

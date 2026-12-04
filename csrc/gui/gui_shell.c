@@ -1298,6 +1298,40 @@ bool gui_shell_open_default_apps(HWND owner) {
     return ((INT_PTR)hi > 32);
 }
 
+static const wchar_t * const k_dragdrop_clsid =
+    L"{7E4A91B2-5C3D-4F8E-9A12-3B6D8E0F4C22}";
+
+static const wchar_t * const k_dragdrop_clsid_key =
+    L"Software\\Classes\\CLSID\\{7E4A91B2-5C3D-4F8E-9A12-3B6D8E0F4C22}";
+
+static const wchar_t * const k_dragdrop_handler_key =
+    L"Software\\Classes\\Folder\\shellex\\DragDropHandlers\\KRAM";
+
+static const wchar_t * const k_approved_ext_key =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved";
+
+static bool register_dragdrop_handler(const wchar_t *dll_path) {
+    if (!dll_path || GetFileAttributesW(dll_path) == INVALID_FILE_ATTRIBUTES) return true;
+    wchar_t inproc_key[256];
+    swprintf(inproc_key, 256, L"%s\\InProcServer32", k_dragdrop_clsid_key);
+    if (!reg_set_str(HKEY_CURRENT_USER, k_dragdrop_clsid_key, NULL, L"KRAM Archiver Drag-and-Drop Handler") ||
+        !reg_set_str(HKEY_CURRENT_USER, inproc_key, NULL, dll_path) ||
+        !reg_set_str(HKEY_CURRENT_USER, inproc_key, L"ThreadingModel", L"Apartment") ||
+        !reg_set_str(HKEY_CURRENT_USER, k_dragdrop_handler_key, NULL, k_dragdrop_clsid)) {
+        return false;
+    }
+    reg_set_str(HKEY_CURRENT_USER, k_approved_ext_key, k_dragdrop_clsid, L"KRAM Archiver Drag-and-Drop Handler");
+    return true;
+}
+
+static bool unregister_dragdrop_handler(void) {
+    bool ok = true;
+    if (!reg_delete_tree_ok(HKEY_CURRENT_USER, k_dragdrop_handler_key)) ok = false;
+    if (!reg_delete_tree_ok(HKEY_CURRENT_USER, k_dragdrop_clsid_key)) ok = false;
+    reg_delete_value_ok(HKEY_CURRENT_USER, k_approved_ext_key, k_dragdrop_clsid);
+    return ok;
+}
+
 void gui_shell_get_status(gui_shell_status_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
@@ -1307,12 +1341,15 @@ void gui_shell_get_status(gui_shell_status_t *out) {
         reg_has_subkey_prefix(HKEY_CURRENT_USER, k_packaged_com_key, KRAM_PKG_PREFIX) ||
         reg_has_subkey_prefix(HKEY_CURRENT_USER, k_repo_packages_key, KRAM_PKG_PREFIX);
 
-    /* Check all classic HKCU context menu keys */
+    /* Check all classic HKCU context menu & right-drag handler keys */
     for (int i = 0; i < 7; i++) {
         if (reg_key_exists(HKEY_CURRENT_USER, k_classic_menu_keys[i])) {
             out->classic_menu = true;
             break;
         }
+    }
+    if (!out->classic_menu && reg_key_exists(HKEY_CURRENT_USER, k_dragdrop_handler_key)) {
+        out->classic_menu = true;
     }
 
     /* Check whether KRAM ProgIDs / Default Apps capabilities exist in HKCU */
@@ -1366,6 +1403,16 @@ bool gui_shell_register(char *err_buf, size_t err_cap) {
         }
     }
 
+    wchar_t manifest[MAX_PATH * 2], dll_path[MAX_PATH * 2];
+    swprintf(manifest, MAX_PATH * 2, L"%s\\shell_pkg\\AppxManifest.xml", exe_dir);
+    swprintf(dll_path, MAX_PATH * 2, L"%s\\KramShellExt.dll", exe_dir);
+
+    /* 1b. Register Explorer right-click drag-and-drop handler (Extract with KRAM on drop menu) */
+    if (!register_dragdrop_handler(dll_path)) {
+        if (err_buf) snprintf(err_buf, err_cap, "Failed writing HKCU Explorer drag-and-drop handler keys.");
+        return false;
+    }
+
     /* 2. Archive file associations (.kram/.krm/.zip/.rar/.arj) + Windows Default Apps registration */
     if (!register_all_file_associations(exe_path)) {
         if (err_buf) snprintf(err_buf, err_cap, "Failed writing archive file association keys.");
@@ -1373,9 +1420,6 @@ bool gui_shell_register(char *err_buf, size_t err_cap) {
     }
 
     /* 3. Register Windows 11 Top-Level Modern Context Menu via native WinRT PackageManager */
-    wchar_t manifest[MAX_PATH * 2], dll_path[MAX_PATH * 2];
-    swprintf(manifest, MAX_PATH * 2, L"%s\\shell_pkg\\AppxManifest.xml", exe_dir);
-    swprintf(dll_path, MAX_PATH * 2, L"%s\\KramShellExt.dll", exe_dir);
 
     bool modern_attempted = false;
     bool modern_ok = false;
@@ -1423,6 +1467,15 @@ bool gui_shell_refresh_classic_menus(void) {
     for (int i = 0; i < 5; i++) {
         if (!register_archive_menu(exts[i], exe_path, i >= 2)) return false;
     }
+    wchar_t exe_dir[MAX_PATH * 2], dll_path[MAX_PATH * 2];
+    wcsncpy(exe_dir, exe_path, MAX_PATH * 2 - 1);
+    exe_dir[MAX_PATH * 2 - 1] = 0;
+    wchar_t *sl = wcsrchr(exe_dir, L'\\');
+    if (sl) {
+        *sl = 0;
+        swprintf(dll_path, MAX_PATH * 2, L"%s\\KramShellExt.dll", exe_dir);
+        register_dragdrop_handler(dll_path);
+    }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     return true;
 }
@@ -1433,12 +1486,15 @@ bool gui_shell_unregister_ex(bool remove_krm_assoc, char *err_buf, size_t err_ca
     gui_shell_status_t before;
     gui_shell_get_status(&before);
 
-    /* 1. Remove all classic HKCU context menu keys (<1ms) */
+    /* 1. Remove all classic HKCU context menu & right-drag handler keys (<1ms) */
     bool classic_ok = true;
     for (int i = 0; i < 7; i++) {
         if (!reg_delete_tree_ok(HKEY_CURRENT_USER, k_classic_menu_keys[i])) {
             classic_ok = false;
         }
+    }
+    if (!unregister_dragdrop_handler()) {
+        classic_ok = false;
     }
 
     /* 2. Optionally remove archive file associations & Default Apps registration */

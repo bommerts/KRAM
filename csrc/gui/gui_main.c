@@ -924,10 +924,16 @@ static void action_pack_paths(HWND owner, const char **paths, size_t n_paths, kr
     gui_run_progress_dialog(owner, &task);
 }
 
-static void action_extract_archive(HWND owner, const char *arc_path, int mode_kind /* 0=dialog, 1=here, 2=subfolder */) {
-    char par[MAX_PATH * 2], stem[MAX_PATH * 2];
-    parent_dir_copy(arc_path, par, sizeof(par));
-    strip_ext_copy(arc_path, stem, sizeof(stem));
+static void action_extract_archive_to(HWND owner, const char *arc_path, int mode_kind /* 0=dialog, 1=here, 2=subfolder */,
+                                      const char *dest_dir_override) {
+    char par[MAX_PATH * 2];
+    if (dest_dir_override && dest_dir_override[0]) {
+        snprintf(par, sizeof(par), "%s", dest_dir_override);
+        size_t l = strlen(par);
+        while (l > 3 && (par[l - 1] == '\\' || par[l - 1] == '/')) par[--l] = '\0';
+    } else {
+        parent_dir_copy(arc_path, par, sizeof(par));
+    }
 
     gui_extract_cfg_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -944,12 +950,21 @@ static void action_extract_archive(HWND owner, const char *arc_path, int mode_ki
     if (cfg.create_subfolder) {
         char base_stem[260];
         strip_ext_copy(kram_get_basename(arc_path), base_stem, sizeof(base_stem));
-        snprintf(task.out_path, sizeof(task.out_path), "%s\\%s", cfg.out_dir, base_stem);
+        size_t dl = strlen(cfg.out_dir);
+        if (dl > 0 && (cfg.out_dir[dl - 1] == '\\' || cfg.out_dir[dl - 1] == '/')) {
+            snprintf(task.out_path, sizeof(task.out_path), "%s%s", cfg.out_dir, base_stem);
+        } else {
+            snprintf(task.out_path, sizeof(task.out_path), "%s\\%s", cfg.out_dir, base_stem);
+        }
     } else {
         snprintf(task.out_path, sizeof(task.out_path), "%s", cfg.out_dir);
     }
     task.open_dest_after = cfg.open_after;
     gui_run_progress_dialog(owner, &task);
+}
+
+static void action_extract_archive(HWND owner, const char *arc_path, int mode_kind /* 0=dialog, 1=here, 2=subfolder */) {
+    action_extract_archive_to(owner, arc_path, mode_kind, NULL);
 }
 
 static void action_verify_archive(HWND owner, const char *arc_path) {
@@ -2702,19 +2717,24 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPSTR lpCmdLine, int nC
             free(paths); free(cpaths);
             LocalFree(wargv); kram_neural_shutdown(); gui_theme_shutdown(); CoUninitialize(); return 0;
         }
-        if (_stricmp(cmd, "--extract-dialog") == 0 && argc >= 3) {
-            char arc[MAX_PATH * 2]; gui_w2a(wargv[2], arc, sizeof(arc));
-            action_extract_archive(NULL, arc, 0);
-            LocalFree(wargv); kram_neural_shutdown(); gui_theme_shutdown(); CoUninitialize(); return 0;
-        }
-        if (_stricmp(cmd, "--extract-here") == 0 && argc >= 3) {
-            char arc[MAX_PATH * 2]; gui_w2a(wargv[2], arc, sizeof(arc));
-            action_extract_archive(NULL, arc, 1);
-            LocalFree(wargv); kram_neural_shutdown(); gui_theme_shutdown(); CoUninitialize(); return 0;
-        }
-        if (_stricmp(cmd, "--extract-folder") == 0 && argc >= 3) {
-            char arc[MAX_PATH * 2]; gui_w2a(wargv[2], arc, sizeof(arc));
-            action_extract_archive(NULL, arc, 2);
+        if ((_stricmp(cmd, "--extract-dialog") == 0 ||
+             _stricmp(cmd, "--extract-here") == 0 ||
+             _stricmp(cmd, "--extract-folder") == 0) && argc >= 3) {
+            int mode_kind = (_stricmp(cmd, "--extract-dialog") == 0) ? 0 :
+                            (_stricmp(cmd, "--extract-here") == 0) ? 1 : 2;
+            char dest_dir[MAX_PATH * 2] = {0};
+            int first_arc = 2;
+            if (argc >= 5 && _wcsicmp(wargv[2], L"--dest") == 0) {
+                gui_w2a(wargv[3], dest_dir, sizeof(dest_dir));
+                first_arc = 4;
+            }
+            int last_arc = (mode_kind == 0) ? (first_arc + 1) : argc;
+            if (last_arc > argc) last_arc = argc;
+            for (int i = first_arc; i < last_arc; i++) {
+                char arc[MAX_PATH * 2];
+                gui_w2a(wargv[i], arc, sizeof(arc));
+                action_extract_archive_to(NULL, arc, mode_kind, dest_dir[0] ? dest_dir : NULL);
+            }
             LocalFree(wargv); kram_neural_shutdown(); gui_theme_shutdown(); CoUninitialize(); return 0;
         }
         if (_stricmp(cmd, "--verify") == 0 && argc >= 3) {

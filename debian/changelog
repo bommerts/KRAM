@@ -1,3 +1,9 @@
+kram-archiver (1.0.6-1) unstable; urgency=medium
+
+  * Release v1.0.6: Add Windows Explorer right-click drag-and-drop extraction menu entries (Extract here, Extract to subfolder, Extract files) with --dest and multi-archive support.
+
+ -- KRAM Contributors <noreply@github.com>  Fri, 04 Dec 2026 11:53:00 -0500
+
 kram-archiver (1.0.5-1) unstable; urgency=medium
 
   * Release v1.0.5: Add Help -> Check for Updates menu item, register .zip/.rar/.arj file associations and Windows Default Apps capabilities, and show live default-handler chips with a Default Apps button in Settings.
