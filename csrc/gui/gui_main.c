@@ -44,6 +44,7 @@ enum {
     IDM_SETTINGS_SHELL,
     IDM_SHELL_REGISTER,
     IDM_SHELL_UNREGISTER,
+    IDM_CHECK_UPDATES,
     IDM_ABOUT,
     IDM_EXIT,
     IDM_OPEN_ITEM,
@@ -164,6 +165,7 @@ typedef struct {
     RECT    rc_upd_btn_install;
     RECT    rc_upd_btn_dismiss;
     int     upd_hover; /* -1 = none, 0 = install, 1 = dismiss */
+    bool    upd_check_busy;
     bool    shell_busy;
 } main_state_t;
 
@@ -171,6 +173,7 @@ typedef struct {
 #define WM_KRAM_UPDATE_FOUND       (WM_APP + 31)
 #define WM_KRAM_SHOW_UPDATE_PROMPT (WM_APP + 32)
 #define WM_KRAM_SHELL_DONE         (WM_APP + 33)
+#define WM_KRAM_MANUAL_UPD_DONE    (WM_APP + 34)
 
 typedef struct {
     HWND main_hwnd;
@@ -240,6 +243,83 @@ static DWORD WINAPI startup_update_worker(LPVOID arg) {
     if (!IsWindow(main_hwnd) || !PostMessageW(main_hwnd, WM_KRAM_AUTO_UPDATE_READY, 0, (LPARAM)ev)) {
         free(ev);
     }
+    return 0;
+}
+
+typedef struct {
+    bool    ready;
+    UINT    icon;
+    wchar_t version[64];
+    wchar_t installer_path[MAX_PATH * 2];
+    wchar_t msg[320];
+} manual_upd_ev_t;
+
+static void post_manual_upd_done(HWND main_hwnd, bool ready, UINT icon,
+                                 const wchar_t *version, const wchar_t *inst_path,
+                                 const wchar_t *msg) {
+    manual_upd_ev_t *ev = (manual_upd_ev_t *)calloc(1, sizeof(manual_upd_ev_t));
+    if (!ev) return;
+    ev->ready = ready;
+    ev->icon = icon;
+    if (version) wcsncpy(ev->version, version, 63);
+    if (inst_path) wcsncpy(ev->installer_path, inst_path, MAX_PATH * 2 - 1);
+    if (msg) wcsncpy(ev->msg, msg, 319);
+    if (!IsWindow(main_hwnd) || !PostMessageW(main_hwnd, WM_KRAM_MANUAL_UPD_DONE, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+}
+
+static DWORD WINAPI manual_update_worker(LPVOID arg) {
+    HWND main_hwnd = (HWND)arg;
+    gui_update_info_t info;
+    if (!gui_updater_check(&info)) {
+        wchar_t we[256], msg[320];
+        gui_a2w(info.error[0] ? info.error : "Could not check GitHub for updates.", we, 256);
+        swprintf(msg, 320, L"Update check failed: %s", we);
+        post_manual_upd_done(main_hwnd, false, MB_ICONWARNING, NULL, NULL, msg);
+        return 0;
+    }
+
+    if (!info.update_available) {
+        wchar_t wcur[32], wlat[64], msg[320];
+        gui_a2w(KRAM_APP_VERSION, wcur, 32);
+        gui_a2w(info.latest_version, wlat, 64);
+        swprintf(msg, 320, L"KRAM v%s is up to date (latest GitHub release: v%s).", wcur, wlat);
+        post_manual_upd_done(main_hwnd, false, MB_ICONINFORMATION, NULL, NULL, msg);
+        return 0;
+    }
+
+    wchar_t wlat[64];
+    gui_a2w(info.latest_version, wlat, 64);
+    if (!info.has_installer_asset) {
+        wchar_t msg[320];
+        swprintf(msg, 320, L"KRAM v%s is available on GitHub, but no Windows installer asset was attached.", wlat);
+        post_manual_upd_done(main_hwnd, false, MB_ICONWARNING, wlat, NULL, msg);
+        return 0;
+    }
+
+    /* Show the existing main-window downloading banner while fetching the installer */
+    startup_upd_ready_t *found = (startup_upd_ready_t *)calloc(1, sizeof(startup_upd_ready_t));
+    if (found) {
+        wcsncpy(found->version, wlat, 63);
+        if (!IsWindow(main_hwnd) || !PostMessageW(main_hwnd, WM_KRAM_UPDATE_FOUND, 1, (LPARAM)found)) {
+            free(found);
+            return 0;
+        }
+    }
+
+    wchar_t inst_path[MAX_PATH * 2] = {0};
+    char dl_err[256] = {0};
+    if (!gui_updater_download(&info, inst_path, MAX_PATH * 2, dl_err, sizeof(dl_err))) {
+        if (IsWindow(main_hwnd)) PostMessageW(main_hwnd, WM_KRAM_UPDATE_FOUND, 0, 0);
+        wchar_t we[256], msg[320];
+        gui_a2w(dl_err[0] ? dl_err : "Download failed.", we, 256);
+        swprintf(msg, 320, L"Failed downloading KRAM v%s: %s", wlat, we);
+        post_manual_upd_done(main_hwnd, false, MB_ICONERROR, wlat, NULL, msg);
+        return 0;
+    }
+
+    post_manual_upd_done(main_hwnd, true, MB_ICONINFORMATION, wlat, inst_path, NULL);
     return 0;
 }
 
@@ -1528,7 +1608,9 @@ static void paint_main_chrome(main_state_t *st, HDC hdc, int cw, int ch) {
     SetTextColor(mem, g_theme.text_secondary);
     wchar_t sleft[256], sright[160];
     int scnt = ListView_GetSelectedCount(st->h_list);
-    if (st->in_archive) {
+    if (st->upd_check_busy && st->upd_state == 0) {
+        wcscpy(sleft, L"  Checking for updates on GitHub...");
+    } else if (st->in_archive) {
         wchar_t wfmt[32], wr[32], wa[32];
         gui_a2w(st->listing.format_detail, wfmt, 32);
         gui_format_size(st->listing.total_raw_bytes, wr, 32);
@@ -1743,6 +1825,15 @@ static void show_menubar_popup(main_state_t *st, int tab_idx) {
         menu_add_item(m, &pool, MF_STRING, IDM_SHELL_REGISTER,   L"Install Windows Explorer Context Menus", VICON_CHECK_CIRCLE, g_theme.success);
         menu_add_item(m, &pool, MF_STRING, IDM_SHELL_UNREGISTER, L"Remove Windows Explorer Context Menus",  VICON_ERROR_CIRCLE, g_theme.danger);
     } else { /* Help */
+        bool upd_busy = st->upd_check_busy || st->upd_state == 1 || st->upd_state == 3;
+        const wchar_t *upd_lbl =
+            (st->upd_state == 3) ? L"Installing Update..." :
+            (st->upd_state == 1) ? L"Downloading Update..." :
+            st->upd_check_busy   ? L"Checking for Updates..." :
+                                   L"Check for Updates...";
+        menu_add_item(m, &pool, MF_STRING | (upd_busy ? MF_GRAYED : 0), IDM_CHECK_UPDATES,
+                      upd_lbl, VICON_REFRESH, upd_busy ? g_theme.text_muted : g_theme.accent);
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         menu_add_item(m, &pool, MF_STRING, IDM_ABOUT, L"About KRAM...", VICON_KRAM_MARK, g_theme.accent);
     }
 
@@ -1966,6 +2057,19 @@ static void handle_command(main_state_t *st, int id) {
             }
             break;
         }
+        case IDM_CHECK_UPDATES:
+            if (st->upd_state == 2 && st->pending_upd_installer[0]) {
+                st->upd_prompt_pending = true;
+                st->upd_prompt_shown = false;
+                PostMessageW(st->hwnd, WM_KRAM_SHOW_UPDATE_PROMPT, 0, 0);
+            } else if (!st->upd_check_busy && st->upd_state == 0) {
+                st->upd_check_busy = true;
+                InvalidateRect(st->hwnd, &st->rc_status, FALSE);
+                HANDLE ht = CreateThread(NULL, 0, manual_update_worker, (LPVOID)st->hwnd, 0, NULL);
+                if (ht) CloseHandle(ht);
+                else { st->upd_check_busy = false; InvalidateRect(st->hwnd, &st->rc_status, FALSE); }
+            }
+            break;
         case IDM_ABOUT:
             gui_show_about_dialog(st->hwnd);
             break;
@@ -2184,11 +2288,30 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         wchar_t we[256]; gui_a2w(ev->err, we, 256);
                         gui_msgbox(hwnd, we, L"KRAM Settings", MB_ICONWARNING);
                     } else {
-                        gui_msgbox(hwnd,
-                                   L"KRAM Windows Explorer context menus & .kram/.krm file associations installed!\n\n"
-                                   L"Right-click any file, folder, or archive (.kram/.krm/.zip/.rar/.arj) in Explorer.\n"
-                                   L"(Installed for both the Windows 11 top-level menu and classic 'Show more options'.)",
-                                   L"KRAM Settings", MB_ICONINFORMATION);
+                        gui_shell_status_t sh;
+                        gui_shell_get_status(&sh);
+                        wchar_t pending[96] = {0};
+                        if (!sh.krm_assoc) wcscat(pending, L".kram/.krm");
+                        if (!sh.zip_assoc) { if (pending[0]) wcscat(pending, L", "); wcscat(pending, L".zip"); }
+                        if (!sh.rar_assoc) { if (pending[0]) wcscat(pending, L", "); wcscat(pending, L".rar"); }
+                        if (!sh.arj_assoc) { if (pending[0]) wcscat(pending, L", "); wcscat(pending, L".arj"); }
+                        if (pending[0]) {
+                            wchar_t msg[512];
+                            swprintf(msg, 512,
+                                     L"KRAM Explorer context menus & archive associations have been registered!\n\n"
+                                     L"Windows requires your confirmation in Default Apps to switch %s to KRAM.\n\n"
+                                     L"Open Windows Default Apps for KRAM now?",
+                                     pending);
+                            if (gui_msgbox(hwnd, msg, L"KRAM Settings", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                                gui_shell_open_default_apps(hwnd);
+                            }
+                        } else {
+                            gui_msgbox(hwnd,
+                                       L"KRAM Windows Explorer context menus & archive associations (.kram/.krm/.zip/.rar/.arj) installed!\n\n"
+                                       L"Right-click any file, folder, or archive in Explorer.\n"
+                                       L"(Installed for both the Windows 11 top-level menu and classic 'Show more options'.)",
+                                       L"KRAM Settings", MB_ICONINFORMATION);
+                        }
                     }
                 } else {
                     wchar_t we[256]; gui_a2w(ev->err[0] ? ev->err : "Failed to install Explorer context menus.", we, 256);
@@ -2204,6 +2327,22 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     wchar_t we[256]; gui_a2w(ev->err[0] ? ev->err : "Failed to remove Explorer context menus.", we, 256);
                     gui_msgbox(hwnd, we, L"KRAM Error", MB_ICONERROR);
                 }
+            }
+            free(ev);
+            return 0;
+        }
+        case WM_KRAM_MANUAL_UPD_DONE: {
+            manual_upd_ev_t *ev = (manual_upd_ev_t *)lp;
+            if (!ev) return 0;
+            st->upd_check_busy = false;
+            InvalidateRect(hwnd, &st->rc_status, FALSE);
+            if (ev->ready && ev->installer_path[0]) {
+                gui_main_notify_update_ready(hwnd, ev->version, ev->installer_path);
+                if (gui_show_update_prompt_dialog(hwnd, st->upd_version)) {
+                    main_launch_pending_update(st);
+                }
+            } else if (ev->msg[0]) {
+                gui_msgbox(hwnd, ev->msg, L"KRAM Updater", ev->icon ? ev->icon : MB_ICONINFORMATION);
             }
             free(ev);
             return 0;

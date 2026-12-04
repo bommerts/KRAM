@@ -1437,7 +1437,7 @@ enum {
     ID_SET_TH_SYS = 1601, ID_SET_TH_LIGHT, ID_SET_TH_DARK,
     ID_SET_EXT_KRAM, ID_SET_EXT_KRM,
     ID_SET_UPD_ON, ID_SET_UPD_OFF, ID_SET_UPD_CHECK,
-    ID_SET_KEEP_ASSOC, ID_SET_REG, ID_SET_UNREG, ID_SET_CLOSE
+    ID_SET_KEEP_ASSOC, ID_SET_REG, ID_SET_DEF_APPS, ID_SET_UNREG, ID_SET_CLOSE
 };
 
 enum {
@@ -1475,7 +1475,7 @@ typedef struct {
 typedef struct {
     HWND owner;
     void (*on_theme_changed)(HWND main_hwnd);
-    HWND h_reg, h_unreg, h_keep_assoc, h_upd_check;
+    HWND h_reg, h_def_apps, h_unreg, h_keep_assoc, h_upd_check;
     gui_shell_status_t shell_status;
     bool keep_krm_assoc;
     bool upd_busy;
@@ -1571,8 +1571,22 @@ static DWORD WINAPI settings_shell_worker(LPVOID arg) {
                 gui_a2w(err, ev->msg, 320);
                 ev->status_kind = SET_STATUS_WARN;
             } else {
-                wcscpy(ev->msg, L"Windows Explorer context menus & .kram/.krm associations installed.");
-                ev->status_kind = SET_STATUS_OK;
+                gui_shell_status_t cur;
+                gui_shell_get_status(&cur);
+                wchar_t pending[96] = {0};
+                if (!cur.krm_assoc) wcscat(pending, L".kram/.krm");
+                if (!cur.zip_assoc) { if (pending[0]) wcscat(pending, L", "); wcscat(pending, L".zip"); }
+                if (!cur.rar_assoc) { if (pending[0]) wcscat(pending, L", "); wcscat(pending, L".rar"); }
+                if (!cur.arj_assoc) { if (pending[0]) wcscat(pending, L", "); wcscat(pending, L".arj"); }
+                if (pending[0]) {
+                    swprintf(ev->msg, 320,
+                             L"Menus & associations registered. Click 'Default Apps...' to confirm %s in Windows Settings.",
+                             pending);
+                    ev->status_kind = SET_STATUS_INFO;
+                } else {
+                    wcscpy(ev->msg, L"Explorer context menus & archive associations (.kram/.krm/.zip/.rar/.arj) installed.");
+                    ev->status_kind = SET_STATUS_OK;
+                }
             }
         } else {
             gui_a2w(err[0] ? err : "Failed to install Windows Explorer context menus.", ev->msg, 320);
@@ -1582,11 +1596,11 @@ static DWORD WINAPI settings_shell_worker(LPVOID arg) {
         bool ok = gui_shell_unregister_ex(remove_assoc, err, sizeof(err));
         if (ok) {
             if (!had_menus && remove_assoc) {
-                wcscpy(ev->msg, L".kram / .krm file associations removed.");
+                wcscpy(ev->msg, L"Archive file associations removed.");
             } else if (remove_assoc) {
-                wcscpy(ev->msg, L"Windows Explorer context menus & .kram/.krm file associations removed.");
+                wcscpy(ev->msg, L"Windows Explorer context menus & archive file associations removed.");
             } else {
-                wcscpy(ev->msg, L"Windows Explorer context menus removed (.kram/.krm associations kept).");
+                wcscpy(ev->msg, L"Windows Explorer context menus removed (file associations kept).");
             }
             ev->status_kind = SET_STATUS_OK;
         } else {
@@ -1604,21 +1618,25 @@ static DWORD WINAPI settings_shell_worker(LPVOID arg) {
 static void settings_sync_shell_ui(HWND hwnd, settings_dlg_state_t *st) {
     gui_shell_get_status(&st->shell_status);
     bool has_menus = st->shell_status.modern_menu || st->shell_status.classic_menu;
-    bool fully_installed = st->shell_status.modern_menu && st->shell_status.classic_menu && st->shell_status.krm_assoc;
-    bool can_remove = has_menus || (!st->keep_krm_assoc && st->shell_status.krm_assoc);
+    bool has_assoc = st->shell_status.assoc_registered || st->shell_status.krm_assoc;
+    bool fully_installed = st->shell_status.modern_menu && st->shell_status.classic_menu && st->shell_status.assoc_registered;
+    bool can_remove = has_menus || (!st->keep_krm_assoc && has_assoc);
 
     if (st->h_reg) {
         SetWindowTextW(st->h_reg,
                        (st->shell_busy && st->shell_busy_is_reg) ? L"Installing..." :
-                       fully_installed ? L"Reinstall Context Menus" : L"Install Context Menus");
+                       fully_installed ? L"Reinstall Menus" : L"Install Menus");
         EnableWindow(st->h_reg, st->shell_busy ? FALSE : TRUE);
+    }
+    if (st->h_def_apps) {
+        EnableWindow(st->h_def_apps, st->shell_busy ? FALSE : TRUE);
     }
     if (st->h_unreg) {
         SetWindowTextW(st->h_unreg,
                        (st->shell_busy && !st->shell_busy_is_reg) ? L"Removing..." :
-                       (!has_menus && !st->keep_krm_assoc && st->shell_status.krm_assoc)
-                           ? L"Remove File Assoc"
-                           : L"Remove Context Menus");
+                       (!has_menus && !st->keep_krm_assoc && has_assoc)
+                           ? L"Remove Assoc"
+                           : L"Remove Menus");
         EnableWindow(st->h_unreg, (!st->shell_busy && can_remove) ? TRUE : FALSE);
     }
     if (st->h_upd_check) {
@@ -1664,15 +1682,21 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             make_btn(hwnd, ID_SET_UPD_OFF,  L"Off (Manual)",    204, 210, 152, 34);
             st->h_upd_check = make_btn(hwnd, ID_SET_UPD_CHECK, L"Check for Updates", 368, 210, 192, 34);
 
-            st->h_keep_assoc = make_btn(hwnd, ID_SET_KEEP_ASSOC, L"", 20, 434, 540, 28);
+            st->h_keep_assoc = make_btn(hwnd, ID_SET_KEEP_ASSOC, L"", 20, 468, 540, 28);
 
-            st->h_reg   = make_btn(hwnd, ID_SET_REG,   L"Install Context Menus", 20,  472, 206, 36);
-            st->h_unreg = make_btn(hwnd, ID_SET_UNREG, L"Remove Context Menus",  238, 472, 208, 36);
-            make_btn(hwnd, ID_SET_CLOSE, L"Done", 458, 472, 102, 36);
+            st->h_reg      = make_btn(hwnd, ID_SET_REG,      L"Install Menus",   20,  506, 164, 36);
+            st->h_def_apps = make_btn(hwnd, ID_SET_DEF_APPS, L"Default Apps...", 192, 506, 126, 36);
+            st->h_unreg    = make_btn(hwnd, ID_SET_UNREG,    L"Remove Menus",    326, 506, 144, 36);
+            make_btn(hwnd, ID_SET_CLOSE, L"Done", 478, 506, 82, 36);
 
             settings_sync_shell_ui(hwnd, st);
             return 0;
         }
+        case WM_ACTIVATE:
+            if (LOWORD(wp) != WA_INACTIVE && st && !st->shell_busy) {
+                settings_sync_shell_ui(hwnd, st);
+            }
+            return 0;
         case WM_ERASEBKGND: {
             RECT rc; GetClientRect(hwnd, &rc);
             FillRect((HDC)wp, &rc, g_theme.br_window);
@@ -1728,38 +1752,45 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             RECT pill = { gui_dpi(400), gui_dpi(258), gui_dpi(560), gui_dpi(280) };
             gui_draw_pill(hdc, &pill, pill_txt, pill_col, RGB(255, 255, 255));
 
-            RECT card = { gui_dpi(20), gui_dpi(286), gui_dpi(560), gui_dpi(424) };
+            RECT card = { gui_dpi(20), gui_dpi(286), gui_dpi(560), gui_dpi(458) };
             gui_fill_round_rect(hdc, &card, gui_dpi(8), g_theme.bg_elevated, g_theme.border);
 
-            /* Live component status chips */
+            /* Live component status chips (2 rows x 3 chips) */
             RECT c0 = { card.left + gui_dpi(12),  card.top + gui_dpi(10), card.left + gui_dpi(178), card.top + gui_dpi(36) };
             RECT c1 = { card.left + gui_dpi(187), card.top + gui_dpi(10), card.left + gui_dpi(353), card.top + gui_dpi(36) };
             RECT c2 = { card.left + gui_dpi(362), card.top + gui_dpi(10), card.left + gui_dpi(528), card.top + gui_dpi(36) };
-            draw_status_chip(hdc, &c0, L"Win11 Top-Level",   sh->modern_menu);
-            draw_status_chip(hdc, &c1, L"Classic Menu",      sh->classic_menu);
-            draw_status_chip(hdc, &c2, L".kram/.krm Assoc",  sh->krm_assoc);
+            draw_status_chip(hdc, &c0, L"Win11 Top-Level", sh->modern_menu);
+            draw_status_chip(hdc, &c1, L"Classic Menu",    sh->classic_menu);
+            draw_status_chip(hdc, &c2, L".kram / .krm",    sh->krm_assoc);
+
+            RECT c3 = { card.left + gui_dpi(12),  card.top + gui_dpi(42), card.left + gui_dpi(178), card.top + gui_dpi(68) };
+            RECT c4 = { card.left + gui_dpi(187), card.top + gui_dpi(42), card.left + gui_dpi(353), card.top + gui_dpi(68) };
+            RECT c5 = { card.left + gui_dpi(362), card.top + gui_dpi(42), card.left + gui_dpi(528), card.top + gui_dpi(68) };
+            draw_status_chip(hdc, &c3, L".zip Default",    sh->zip_assoc);
+            draw_status_chip(hdc, &c4, L".rar Default",    sh->rar_assoc);
+            draw_status_chip(hdc, &c5, L".arj Default",    sh->arj_assoc);
 
             HPEN div_pen = CreatePen(PS_SOLID, 1, g_theme.border);
             HGDIOBJ op = SelectObject(hdc, div_pen);
-            MoveToEx(hdc, card.left + gui_dpi(12), card.top + gui_dpi(46), NULL);
-            LineTo(hdc, card.right - gui_dpi(12), card.top + gui_dpi(46));
+            MoveToEx(hdc, card.left + gui_dpi(12), card.top + gui_dpi(78), NULL);
+            LineTo(hdc, card.right - gui_dpi(12), card.top + gui_dpi(78));
             SelectObject(hdc, op);
             DeleteObject(div_pen);
 
             SelectObject(hdc, g_theme.font_ui_small);
             SetTextColor(hdc, g_theme.text_secondary);
-            RECT cr = { card.left + gui_dpi(12), card.top + gui_dpi(54), card.right - gui_dpi(12), card.bottom - gui_dpi(8) };
+            RECT cr = { card.left + gui_dpi(12), card.top + gui_dpi(86), card.right - gui_dpi(12), card.bottom - gui_dpi(8) };
             wchar_t desc[512];
             swprintf(desc, 512,
                 L"\u2022 Right-click files or folders -> KRAM > Add to archive..., %s, .zip, .rar, .arj\n"
-                L"\u2022 Right-click .kram / .krm / .zip / .rar / .arj -> Open, Extract, Test, Shrink to %s\n"
-                L"\u2022 Registers per-user (Win11 Sparse Package + HKCU) - no Admin elevation needed.\n"
-                L"\u2022 Click \"Remove Context Menus\" below to cleanly unregister Explorer right-click entries.",
-                gui_kram_ext_w(), gui_kram_ext_w());
+                L"\u2022 Registers .kram, .krm, .zip, .rar, and .arj per-user (no Admin elevation needed).\n"
+                L"\u2022 Windows protects existing .zip/.rar defaults: click \"Default Apps...\" to confirm KRAM.\n"
+                L"\u2022 Click \"Remove Menus\" below to cleanly unregister Explorer right-click entries.",
+                gui_kram_ext_w());
             DrawTextW(hdc, desc, -1, &cr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
 
             if (st->status_msg[0]) {
-                RECT sm = { gui_dpi(20), gui_dpi(518), gui_dpi(560), gui_dpi(564) };
+                RECT sm = { gui_dpi(20), gui_dpi(552), gui_dpi(560), gui_dpi(598) };
                 COLORREF sc = g_theme.info;
                 if (st->status_kind == SET_STATUS_OK)        sc = g_theme.success;
                 else if (st->status_kind == SET_STATUS_WARN) sc = g_theme.warning;
@@ -1802,7 +1833,7 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, g_theme.text_primary);
                 HGDIOBJ of = SelectObject(hdc, g_theme.font_ui);
-                DrawTextW(hdc, L"Keep .kram / .krm file associations when removing context menus",
+                DrawTextW(hdc, L"Keep archive file associations when removing context menus",
                           -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(hdc, of);
             }
@@ -1928,6 +1959,15 @@ static LRESULT CALLBACK settings_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
                         else { free(job); st->shell_busy = false; settings_sync_shell_ui(hwnd, st); }
                     }
                 }
+            } else if (id == ID_SET_DEF_APPS) {
+                if (gui_shell_open_default_apps(hwnd)) {
+                    wcscpy(st->status_msg, L"Opened Windows Default Apps for KRAM. Select KRAM as default for .zip, .rar, and .arj.");
+                    st->status_kind = SET_STATUS_INFO;
+                } else {
+                    wcscpy(st->status_msg, L"Could not open Windows Default Apps settings.");
+                    st->status_kind = SET_STATUS_WARN;
+                }
+                settings_sync_shell_ui(hwnd, st);
             } else if (id == ID_SET_UNREG) {
                 if (!st->shell_busy) {
                     settings_shell_job_t *job = (settings_shell_job_t *)calloc(1, sizeof(settings_shell_job_t));
@@ -1974,7 +2014,7 @@ void gui_show_settings_dialog(HWND owner, void (*on_theme_changed)(HWND main_hwn
     st.owner = owner;
     st.on_theme_changed = on_theme_changed;
     st.keep_krm_assoc = true;
-    RECT wr = { 0, 0, gui_dpi(580), gui_dpi(574) };
+    RECT wr = { 0, 0, gui_dpi(580), gui_dpi(608) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);
     HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"KramSettingsDlg", L"KRAM - Settings",

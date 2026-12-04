@@ -254,6 +254,66 @@ static bool reg_delete_tree_ok(HKEY root, const wchar_t *subkey) {
     return (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND);
 }
 
+static bool reg_set_none(HKEY root, const wchar_t *subkey, const wchar_t *name) {
+    HKEY hk = NULL;
+    if (RegCreateKeyExW(root, subkey, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &hk, NULL) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD cur_type = 0, cur_cb = 0;
+    if (RegQueryValueExW(hk, name, NULL, &cur_type, NULL, &cur_cb) == ERROR_SUCCESS &&
+        cur_type == REG_NONE && cur_cb == 0) {
+        RegCloseKey(hk);
+        return true;
+    }
+    LONG rc = RegSetValueExW(hk, name, 0, REG_NONE, NULL, 0);
+    RegCloseKey(hk);
+    return (rc == ERROR_SUCCESS);
+}
+
+static bool reg_delete_value_ok(HKEY root, const wchar_t *subkey, const wchar_t *name) {
+    HKEY hk = NULL;
+    LONG rc = RegOpenKeyExW(root, subkey, 0, KEY_SET_VALUE, &hk);
+    if (rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND) return true;
+    if (rc != ERROR_SUCCESS) return false;
+    rc = RegDeleteValueW(hk, name);
+    RegCloseKey(hk);
+    return (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND);
+}
+
+/* Query Windows' actual effective default handler via shlwapi!AssocQueryStringW */
+static bool is_ext_effective_kram(const wchar_t *ext, const wchar_t *expected_progid) {
+    typedef HRESULT (WINAPI *pfn_AssocQueryStringW)(DWORD, DWORD, LPCWSTR, LPCWSTR, LPWSTR, DWORD *);
+    static pfn_AssocQueryStringW s_fn = NULL;
+    static bool s_resolved = false;
+    if (!s_resolved) {
+        HMODULE h_sh = GetModuleHandleW(L"shlwapi.dll");
+        if (!h_sh) h_sh = LoadLibraryW(L"shlwapi.dll");
+        if (h_sh) s_fn = (pfn_AssocQueryStringW)GetProcAddress(h_sh, "AssocQueryStringW");
+        s_resolved = true;
+    }
+    if (!s_fn) {
+        wchar_t key[128];
+        swprintf(key, 128, L"Software\\Classes\\%s", ext);
+        return reg_default_equals(HKEY_CURRENT_USER, key, expected_progid);
+    }
+
+    /* ASSOCF_NOFIXUPS (0x100) | ASSOCF_INIT_IGNOREUNKNOWN (0x400); ASSOCSTR_PROGID = 20 */
+    const DWORD flags = 0x00000100u | 0x00000400u;
+    wchar_t buf[MAX_PATH * 2];
+    DWORD cch = MAX_PATH * 2;
+    if (SUCCEEDED(s_fn(flags, 20u, ext, L"open", buf, &cch)) && buf[0]) {
+        if (_wcsicmp(buf, expected_progid) == 0) return true;
+    }
+    /* Also check ASSOCSTR_EXECUTABLE (2) in case user chose kramgui.exe directly via Open With */
+    cch = MAX_PATH * 2;
+    if (SUCCEEDED(s_fn(flags, 2u, ext, L"open", buf, &cch)) && buf[0]) {
+        const wchar_t *base = wcsrchr(buf, L'\\');
+        base = base ? (base + 1) : buf;
+        if (_wcsicmp(base, L"kramgui.exe") == 0) return true;
+    }
+    return false;
+}
+
 static bool reg_add_subcmd(const wchar_t *base_key, const wchar_t *id,
                            const wchar_t *label, const wchar_t *icon, const wchar_t *cmd) {
     wchar_t key[512], cmd_key[512];
@@ -1114,6 +1174,130 @@ static bool register_archive_menu(const wchar_t *ext, const wchar_t *exe_path, b
     return true;
 }
 
+typedef struct {
+    const wchar_t *ext;
+    const wchar_t *progid;
+    const wchar_t *desc;
+    int            icon_idx;
+} kram_assoc_def_t;
+
+static const kram_assoc_def_t k_assoc_defs[5] = {
+    { L".kram", L"KRAM.Archive", L"KRAM Compressed Archive", KRAM_ICO_KRM },
+    { L".krm",  L"KRAM.Archive", L"KRAM Compressed Archive", KRAM_ICO_KRM },
+    { L".zip",  L"KRAM.ZIP",     L"ZIP Archive",             KRAM_ICO_ZIP },
+    { L".rar",  L"KRAM.RAR",     L"RAR Archive",             KRAM_ICO_RAR },
+    { L".arj",  L"KRAM.ARJ",     L"ARJ Archive",             KRAM_ICO_ARJ }
+};
+
+static bool register_all_file_associations(const wchar_t *exe_path) {
+    wchar_t open_cmd[1024], app_icon[MAX_PATH * 2 + 16], icon_ref[MAX_PATH * 2 + 16];
+    swprintf(open_cmd, 1024, L"\"%s\" \"%%1\"", exe_path);
+    fmt_icon_ref(exe_path, KRAM_ICO_APP, app_icon, MAX_PATH * 2 + 16);
+
+    /* Per-format ProgIDs, icons, HKCU defaults, and OpenWithProgids */
+    for (int i = 0; i < 5; i++) {
+        const kram_assoc_def_t *d = &k_assoc_defs[i];
+        wchar_t pk[256], pk_ico[256], pk_open[256], pk_cmd[256], ek[256], ek_owp[256];
+        swprintf(pk,      256, L"Software\\Classes\\%s", d->progid);
+        swprintf(pk_ico,  256, L"%s\\DefaultIcon", pk);
+        swprintf(pk_open, 256, L"%s\\shell\\open", pk);
+        swprintf(pk_cmd,  256, L"%s\\command", pk_open);
+        swprintf(ek,      256, L"Software\\Classes\\%s", d->ext);
+        swprintf(ek_owp,  256, L"%s\\OpenWithProgids", ek);
+
+        fmt_icon_ref(exe_path, d->icon_idx, icon_ref, MAX_PATH * 2 + 16);
+        if (!reg_set_str(HKEY_CURRENT_USER, pk, NULL, d->desc) ||
+            !reg_set_str(HKEY_CURRENT_USER, pk_ico, NULL, icon_ref) ||
+            !reg_set_str(HKEY_CURRENT_USER, pk_open, L"FriendlyAppName", L"KRAM Archiver") ||
+            !reg_set_str(HKEY_CURRENT_USER, pk_cmd, NULL, open_cmd) ||
+            !reg_set_str(HKEY_CURRENT_USER, ek, NULL, d->progid) ||
+            !reg_set_none(HKEY_CURRENT_USER, ek_owp, d->progid)) {
+            return false;
+        }
+    }
+
+    /* Register Applications\kramgui.exe so KRAM appears cleanly in Explorer "Open with" */
+    if (!reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\kramgui.exe", L"FriendlyAppName", L"KRAM Archiver") ||
+        !reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\kramgui.exe\\DefaultIcon", NULL, app_icon) ||
+        !reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\kramgui.exe\\shell\\open\\command", NULL, open_cmd)) {
+        return false;
+    }
+    for (int i = 0; i < 5; i++) {
+        if (!reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\kramgui.exe\\SupportedTypes",
+                         k_assoc_defs[i].ext, L"")) {
+            return false;
+        }
+    }
+
+    /* Register Windows Default Apps capabilities (enables ms-settings:defaultapps?registeredAppUser=...) */
+    if (!reg_set_str(HKEY_CURRENT_USER, L"Software\\KRAM\\Capabilities", L"ApplicationName", L"KRAM Archiver") ||
+        !reg_set_str(HKEY_CURRENT_USER, L"Software\\KRAM\\Capabilities", L"ApplicationDescription",
+                     L"Multi-format lossless archiver (.kram, .krm, .zip, .rar, .arj)") ||
+        !reg_set_str(HKEY_CURRENT_USER, L"Software\\KRAM\\Capabilities", L"ApplicationIcon", app_icon)) {
+        return false;
+    }
+    for (int i = 0; i < 5; i++) {
+        if (!reg_set_str(HKEY_CURRENT_USER, L"Software\\KRAM\\Capabilities\\FileAssociations",
+                         k_assoc_defs[i].ext, k_assoc_defs[i].progid)) {
+            return false;
+        }
+    }
+    if (!reg_set_str(HKEY_CURRENT_USER, L"Software\\RegisteredApplications",
+                     L"KRAM Archiver", L"Software\\KRAM\\Capabilities")) {
+        return false;
+    }
+    return true;
+}
+
+static bool unregister_all_file_associations(void) {
+    bool ok = true;
+    for (int i = 0; i < 5; i++) {
+        const kram_assoc_def_t *d = &k_assoc_defs[i];
+        wchar_t ek[256], ek_owp[256];
+        swprintf(ek, 256, L"Software\\Classes\\%s", d->ext);
+        swprintf(ek_owp, 256, L"%s\\OpenWithProgids", ek);
+        if (!reg_delete_value_ok(HKEY_CURRENT_USER, ek_owp, d->progid)) ok = false;
+        if (reg_default_equals(HKEY_CURRENT_USER, ek, d->progid)) {
+            if (i < 2) {
+                /* Native KRAM extensions: remove full HKCU key */
+                if (!reg_delete_tree_ok(HKEY_CURRENT_USER, ek)) ok = false;
+            } else {
+                /* Shared extensions (.zip/.rar/.arj): only clear default value owned by KRAM */
+                if (!reg_delete_value_ok(HKEY_CURRENT_USER, ek, NULL)) ok = false;
+            }
+        }
+    }
+    const wchar_t *progids[4] = {
+        L"Software\\Classes\\KRAM.Archive",
+        L"Software\\Classes\\KRAM.ZIP",
+        L"Software\\Classes\\KRAM.RAR",
+        L"Software\\Classes\\KRAM.ARJ"
+    };
+    for (int i = 0; i < 4; i++) {
+        if (!reg_delete_tree_ok(HKEY_CURRENT_USER, progids[i])) ok = false;
+    }
+    if (!reg_delete_tree_ok(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\kramgui.exe")) ok = false;
+    if (!reg_delete_tree_ok(HKEY_CURRENT_USER, L"Software\\KRAM\\Capabilities")) ok = false;
+    if (!reg_delete_value_ok(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"KRAM Archiver")) ok = false;
+    return ok;
+}
+
+bool gui_shell_open_default_apps(HWND owner) {
+    wchar_t exe_path[MAX_PATH * 2];
+    if (GetModuleFileNameW(NULL, exe_path, MAX_PATH * 2) > 0) {
+        register_all_file_associations(exe_path);
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    }
+    const wchar_t *uri = is_windows_11_or_later()
+        ? L"ms-settings:defaultapps?registeredAppUser=KRAM%20Archiver"
+        : L"ms-settings:defaultapps";
+    HINSTANCE hi = ShellExecuteW(owner, L"open", uri, NULL, NULL, SW_SHOWNORMAL);
+    if ((INT_PTR)hi <= 32) {
+        hi = ShellExecuteW(owner, L"open", L"ms-settings:defaultapps", NULL, NULL, SW_SHOWNORMAL);
+    }
+    return ((INT_PTR)hi > 32);
+}
+
 void gui_shell_get_status(gui_shell_status_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
@@ -1131,11 +1315,20 @@ void gui_shell_get_status(gui_shell_status_t *out) {
         }
     }
 
-    /* Check .kram / .krm file associations */
-    out->krm_assoc =
+    /* Check whether KRAM ProgIDs / Default Apps capabilities exist in HKCU */
+    out->assoc_registered =
         reg_key_exists(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.Archive") ||
-        reg_default_equals(HKEY_CURRENT_USER, L"Software\\Classes\\.kram", L"KRAM.Archive") ||
-        reg_default_equals(HKEY_CURRENT_USER, L"Software\\Classes\\.krm", L"KRAM.Archive");
+        reg_key_exists(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.ZIP") ||
+        reg_key_exists(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.RAR") ||
+        reg_key_exists(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.ARJ") ||
+        reg_key_exists(HKEY_CURRENT_USER, L"Software\\KRAM\\Capabilities");
+
+    /* Check actual effective default handlers reported by Windows */
+    out->krm_assoc = is_ext_effective_kram(L".kram", L"KRAM.Archive") &&
+                     is_ext_effective_kram(L".krm",  L"KRAM.Archive");
+    out->zip_assoc = is_ext_effective_kram(L".zip",  L"KRAM.ZIP");
+    out->rar_assoc = is_ext_effective_kram(L".rar",  L"KRAM.RAR");
+    out->arj_assoc = is_ext_effective_kram(L".arj",  L"KRAM.ARJ");
 }
 
 bool gui_shell_is_registered(void) {
@@ -1173,16 +1366,9 @@ bool gui_shell_register(char *err_buf, size_t err_cap) {
         }
     }
 
-    /* 2. .kram + .krm default file associations & dedicated archive document icon */
-    wchar_t open_cmd[1024], file_icon[MAX_PATH * 2 + 16];
-    swprintf(open_cmd, 1024, L"\"%s\" \"%%1\"", exe_path);
-    fmt_icon_ref(exe_path, KRAM_ICO_KRM, file_icon, MAX_PATH * 2 + 16);
-    if (!reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\.kram", NULL, L"KRAM.Archive") ||
-        !reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\.krm", NULL, L"KRAM.Archive") ||
-        !reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.Archive", NULL, L"KRAM Compressed Archive") ||
-        !reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.Archive\\DefaultIcon", NULL, file_icon) ||
-        !reg_set_str(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.Archive\\shell\\open\\command", NULL, open_cmd)) {
-        if (err_buf) snprintf(err_buf, err_cap, "Failed writing .kram/.krm file association keys.");
+    /* 2. Archive file associations (.kram/.krm/.zip/.rar/.arj) + Windows Default Apps registration */
+    if (!register_all_file_associations(exe_path)) {
+        if (err_buf) snprintf(err_buf, err_cap, "Failed writing archive file association keys.");
         return false;
     }
 
@@ -1255,12 +1441,10 @@ bool gui_shell_unregister_ex(bool remove_krm_assoc, char *err_buf, size_t err_ca
         }
     }
 
-    /* 2. Optionally remove .kram / .krm file associations */
+    /* 2. Optionally remove archive file associations & Default Apps registration */
     bool assoc_ok = true;
     if (remove_krm_assoc) {
-        if (!reg_delete_tree_ok(HKEY_CURRENT_USER, L"Software\\Classes\\.kram")) assoc_ok = false;
-        if (!reg_delete_tree_ok(HKEY_CURRENT_USER, L"Software\\Classes\\.krm")) assoc_ok = false;
-        if (!reg_delete_tree_ok(HKEY_CURRENT_USER, L"Software\\Classes\\KRAM.Archive")) assoc_ok = false;
+        assoc_ok = unregister_all_file_associations();
     }
 
     /* 3. Remove Windows 11 sparse package only when registered (skips WinRT completely if absent) */
@@ -1293,9 +1477,9 @@ bool gui_shell_unregister_ex(bool remove_krm_assoc, char *err_buf, size_t err_ca
         }
         return false;
     }
-    if (remove_krm_assoc && (!assoc_ok || after.krm_assoc)) {
+    if (remove_krm_assoc && (!assoc_ok || after.assoc_registered)) {
         if (err_buf) {
-            snprintf(err_buf, err_cap, "Context menus removed, but failed to remove the .kram/.krm file association.");
+            snprintf(err_buf, err_cap, "Context menus removed, but failed to remove one or more archive file association keys.");
         }
         return false;
     }

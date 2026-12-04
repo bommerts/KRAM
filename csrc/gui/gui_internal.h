@@ -190,14 +190,19 @@ enum {
  * Windows Explorer Right-Click Context Menu & .kram/.krm File Association (gui_shell.c)
  * ============================================================================ */
 typedef struct {
-    bool modern_menu;   /* Windows 11 top-level IExplorerCommand sparse package */
-    bool classic_menu;  /* Classic HKCU cascading right-click menus */
-    bool krm_assoc;     /* .kram / .krm file associations (double-click opens in KRAM) */
+    bool modern_menu;       /* Windows 11 top-level IExplorerCommand sparse package */
+    bool classic_menu;      /* Classic HKCU cascading right-click menus */
+    bool krm_assoc;         /* .kram / .krm file associations (double-click opens in KRAM) */
+    bool zip_assoc;         /* .zip effective default handler is KRAM */
+    bool rar_assoc;         /* .rar effective default handler is KRAM */
+    bool arj_assoc;         /* .arj effective default handler is KRAM */
+    bool assoc_registered;  /* KRAM ProgIDs / Default Apps capabilities registered in HKCU */
 } gui_shell_status_t;
 
 void gui_shell_get_status(gui_shell_status_t *out);
 bool gui_shell_is_registered(void);
 bool gui_shell_register(char *err_buf, size_t err_cap);
+bool gui_shell_open_default_apps(HWND owner);
 bool gui_shell_refresh_classic_menus(void);
 bool gui_shell_unregister(char *err_buf, size_t err_cap);
 bool gui_shell_unregister_ex(bool remove_krm_assoc, char *err_buf, size_t err_cap);
